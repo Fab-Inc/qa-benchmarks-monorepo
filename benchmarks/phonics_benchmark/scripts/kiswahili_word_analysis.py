@@ -23,8 +23,8 @@ Outputs, in --report-dir (default: <run>/reports/kiswahili/error_analysis):
     hallucination_summary.csv  one row per model: how often it predicts words
                                that are not in the item's vocabulary
 
-The CSVs keep every failure mode. The chart and the Markdown tables leave out
-modes with fewer than MIN_WORDS item-words, and say which ones.
+The CSVs contain every failure mode. The chart and the Markdown tables leave out
+modes with fewer than MIN_WORDS item-words.
 """
 
 from __future__ import annotations
@@ -90,12 +90,11 @@ def length_label(span: pd.Interval) -> str:
 # --------------------------------------------------------------------------
 # Failure modes
 # --------------------------------------------------------------------------
-# Rows in the order the chart draws them, grouped by the error that matters.
 class MissesFailureMode(StrEnum):
     UNTAUGHT_UNIGRAPH = "untaught unigraph"
     UNTAUGHT_MULTIGRAPH = "untaught multigraph"
     # A cluster of 3+ graphemes not taught as a unit, though a smaller run
-    # inside it is (mb taught, mbw not).
+    # inside it is (e.g. mb taught, mbw not).
     UNTAUGHT_COMPOUND_CLUSTER = "untaught compound cluster, part taught"
     # Every other untaught cluster.
     UNTAUGHT_CLUSTER = "untaught cluster"
@@ -124,11 +123,11 @@ FAILURE_ROWS = {
         # The LENGTH_MARK footnote gives the grapheme counts behind short and long.
         (
             FalseAlarmFailureMode.NO_CONSONANT_RUN_SHORT,
-            f"Short word$^{{{LENGTH_MARK}}}$",
+            f"Short simple word$^{{{LENGTH_MARK}}}$",
         ),
         (
             FalseAlarmFailureMode.NO_CONSONANT_RUN_LONG,
-            f"Long word$^{{{LENGTH_MARK}}}$",
+            f"Long simple word$^{{{LENGTH_MARK}}}$",
         ),
         (FalseAlarmFailureMode.TAUGHT_CLUSTER, "Word with consonant cluster"),
         (
@@ -463,7 +462,7 @@ EXAMPLE_WORDS: dict[
         {"whole_words": ["paka"], "graphemes": ["a", "k"]},
         {"graphemes": ["p"]},
         "The student doesn't know 'p' but they can decode by sight.",
-        r"$\mathbf{p}$aka: knows paka as a whole word, not p",
+        r"$\mathbf{p}$aka: known as a whole word, but not p",
     ),
     FalseAlarmFailureMode.NO_CONSONANT_RUN_SHORT: (
         "sana",
@@ -504,7 +503,7 @@ EXAMPLE_WORDS: dict[
         {"graphemes": ["m", "a", "i"]},
         {"graphemes": ["j"]},
         "The student doesn't know 'j' hence can't decode 'maji'.",
-        r"ma$\mathbf{j}$i: knows m, a, i, not j",
+        r"ma$\mathbf{j}$i: knows m, a, i, but not j",
     ),
     MissesFailureMode.UNTAUGHT_MULTIGRAPH: (
         "lenye",
@@ -513,7 +512,7 @@ EXAMPLE_WORDS: dict[
         "Knowing 'n' and 'y' doesn't automatically grant the knowledge of 'ny', "
         "which is a digraph (two-letter grapheme) in Kiswahili whose sound is "
         "distinct from a simple blend of 'n' and 'y'.",
-        r"le$\mathbf{ny}$e: knows n, y, not ny",
+        r"le$\mathbf{ny}$e: knows n, y, but not ny",
     ),
     MissesFailureMode.UNTAUGHT_COMPOUND_CLUSTER: (
         "magonjwa",
@@ -521,7 +520,7 @@ EXAMPLE_WORDS: dict[
         {"clusters": ["njw"]},
         "The student knows 'nj' and 'jw' but not 'njw'. A consonant run is read as "
         "one unit, so knowing parts of it isn't enough to decode 'magonjwa'.",
-        r"mago$\mathbf{njw}$a: knows nj, jw, not njw",
+        r"mago$\mathbf{njw}$a: knows nj, jw, but not njw",
     ),
     MissesFailureMode.UNTAUGHT_CLUSTER: (
         "njia",
@@ -529,7 +528,7 @@ EXAMPLE_WORDS: dict[
         {"clusters": ["nj"]},
         "The student knows 'n' and 'j' but not the prenasalised 'nj' sound, hence "
         "can't decode 'njia' properly.",
-        r"$\mathbf{nj}$ia: knows n, j, not nj",
+        r"$\mathbf{nj}$ia: knows n, j, but not nj",
     ),
     MissesFailureMode.INVALID_GRAPHEME: (
         "taxi",
@@ -804,8 +803,9 @@ def plot_failure_modes(tier_failures: pd.DataFrame, selected: pd.DataFrame) -> F
     long_min = int(GRAPHEME_BINS[1].left) + 1
     notes = [
         "Every item-word has exactly one failure mode.",
-        f"{LENGTH_MARK} Short: up to {short_max} graphemes, "
-        f"long: {long_min} or more graphemes.",
+        f"{LENGTH_MARK} Simple words with no consonant clusters. Short: up to "
+        f"{short_max} graphemes, "
+        f"long: {long_min} or more graphemes. ",
         f'{SYLLABIC_MARK} Some nasals ("m" or "n") preceding one or more consonants '
         "are syllabic, hence decodable without knowing the m/n + consonant(s) "
         "as a unit.\n"
