@@ -321,7 +321,8 @@ def test_a_failing_model_stops_further_models_from_starting(experiment: Path) ->
             registry={},
         )
 
-    assert started == ["model-a", "model-b"]
+    # model-a and model-b start together on two workers, in either order.
+    assert sorted(started) == ["model-a", "model-b"]
     assert len(_rows(experiment, "model-b")) == 3
 
 
