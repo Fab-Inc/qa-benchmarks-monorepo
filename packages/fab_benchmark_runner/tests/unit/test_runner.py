@@ -467,15 +467,18 @@ def test_a_model_record_of_another_experiment_is_refused(
     record = json.loads(record_path.read_text())
     record["inputs_sha256"] = "other"
     record_path.write_text(json.dumps(record))
+    calls = []
 
-    with pytest.raises(ConfigError, match="belongs to experiment"):
-        execute_run(
-            _config(experiment, force=True),
-            experiment,
-            model_configs={},
-            call_model=_echo,
-            registry={},
-        )
+    def call(model, model_input, max_tokens):
+        calls.append(model_input.benchmark_item_id)
+        return {"output": "x"}
+
+    config = _config(experiment, force=True)
+    with pytest.raises(ConfigError, match="record of another experiment"):
+        plan_run(config, experiment, model_configs={})
+    with pytest.raises(ConfigError, match="record of another experiment"):
+        execute_run(config, experiment, model_configs={}, call_model=call, registry={})
+    assert calls == []
 
 
 @pytest.fixture

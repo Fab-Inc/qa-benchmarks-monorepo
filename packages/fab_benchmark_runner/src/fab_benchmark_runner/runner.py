@@ -380,6 +380,9 @@ def _plan_model(
     model_name: str,
     model_config: dict[str, Any],
 ) -> _ModelState:
+    records.check_model_record(
+        records.model_record_path(experiment_dir, model_name), experiment
+    )
     results_path = records.results_path(experiment_dir, model_name)
     stored = {} if config.force else read_result_statuses(results_path)
     calls = []

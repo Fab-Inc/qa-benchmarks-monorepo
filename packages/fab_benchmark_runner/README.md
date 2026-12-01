@@ -201,7 +201,8 @@ A model's record lists every run that wrote its results: when, how many calls, t
 limit, the run config, and the versions of the runner, FDLLM, Pillow and Python, plus
 the container image. Versions come from package metadata, not from the working
 directory's git checkout. A run or dry run warns when the experiment already has results
-from other runner, FDLLM or Pillow versions.
+from other runner, FDLLM or Pillow versions. Both refuse, before any call, a model's
+record that names another experiment or other inputs, such as one converted by hand.
 
 A job on an experiment on GCS works on a local copy in its workdir. It downloads the
 experiment's own files, every model's record and the results of the models it runs, and

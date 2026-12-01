@@ -53,6 +53,28 @@ def read_model_record(path: Path) -> dict[str, Any] | None:
     return record
 
 
+def check_model_record(path: Path, experiment: Experiment) -> dict[str, Any] | None:
+    """Return a model's record, or None; refuse a record of another experiment.
+
+    A run checks the record of each of its models while planning, before any call,
+    and again before writing it. A record converted by hand can name the wrong
+    experiment or inputs.
+    """
+
+    record = read_model_record(path)
+    if record is not None and (
+        record.get("experiment_id") != experiment.experiment_id
+        or record.get("inputs_sha256") != experiment.inputs_sha256
+    ):
+        raise ConfigError(
+            f"{path} is the record of another experiment: it names experiment "
+            f"{record.get('experiment_id')!r} with inputs_sha256 "
+            f"{record.get('inputs_sha256')!r}, not {experiment.experiment_id!r} "
+            f"with {experiment.inputs_sha256!r}"
+        )
+    return record
+
+
 def read_model_records(experiment_dir: Path) -> list[dict[str, Any]]:
     """Return the records of every model that has run on the experiment."""
 
@@ -79,15 +101,7 @@ def update_model_record(
 ) -> None:
     """Write a model's record, appending this run to the runs it lists."""
 
-    existing = read_model_record(path)
-    if existing is not None and (
-        existing.get("experiment_id") != experiment.experiment_id
-        or existing.get("inputs_sha256") != experiment.inputs_sha256
-    ):
-        raise ConfigError(
-            f"{path} belongs to experiment {existing.get('experiment_id')!r} with "
-            f"other inputs, not to {experiment.experiment_id!r}"
-        )
+    existing = check_model_record(path, experiment)
     rows = list(rows)
     write_json(
         path,

@@ -6,6 +6,9 @@ Decisions this file describes:
   Adding a model means writing another run config; nothing shared is rewritten.
 - Each model's results and record are its own files, written only by the job that
   runs that model.
+- A model's record must name the experiment and its inputs. A run, and its dry run,
+  refuse one that doesn't before any call, so a record converted by hand is checked
+  by the dry run that checks the conversion.
 - A result is reused whenever its call ID already exists, so a rerun after a crash
   or timeout makes only the missing calls, and a full rerun makes none.
 - A provider failure becomes an error row, which a run reuses. ``retry_errors``
@@ -22,6 +25,7 @@ Decisions this file describes:
 
 from __future__ import annotations
 
+import json
 import tracemalloc
 from collections.abc import Callable
 
@@ -49,6 +53,27 @@ def test_each_model_gets_one_results_file_and_one_record(bench: Bench) -> None:
         "responses/responses_model-a.jsonl",
         "responses/responses_model-b.jsonl",
     }
+
+
+def test_a_record_of_another_experiment_is_refused_before_any_call(
+    bench: Bench,
+) -> None:
+    """Even when every result is reused, as after a conversion: the dry run says."""
+
+    bench.create()
+    bench.run("model-a")
+    path = bench.folder() / "models" / "model-a.json"
+    path.write_text(
+        json.dumps({**bench.record("model-a"), "experiment_id": "other-v1"}),
+        encoding="utf-8",
+    )
+    bench.models.forget_calls()
+
+    with pytest.raises(ConfigError, match="record of another experiment"):
+        bench.plan("model-a")
+    with pytest.raises(ConfigError, match="record of another experiment"):
+        bench.run("model-a", force=True)
+    assert bench.models.calls == []
 
 
 def test_each_row_repeats_its_input_so_it_reads_on_its_own(bench: Bench) -> None:
