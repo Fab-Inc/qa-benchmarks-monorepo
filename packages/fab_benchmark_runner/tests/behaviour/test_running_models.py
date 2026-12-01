@@ -63,7 +63,8 @@ def test_each_model_gets_one_results_file_and_one_record(bench: Bench) -> None:
 def test_a_record_of_another_experiment_is_refused_before_any_call(
     bench: Bench,
 ) -> None:
-    """Even when every result is reused, as after a conversion: the dry run says."""
+    """Refused even when the model has nothing left to run, as right after a
+    conversion: the dry run that checks a conversion catches a wrong record."""
 
     bench.create()
     bench.run("model-a")
