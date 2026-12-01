@@ -434,7 +434,7 @@ def test_model_configs_are_recorded_without_secrets(experiment: Path) -> None:
     assert record["model_config"] == {"Client_Args": {"base_url": "u"}}
 
 
-def test_retry_errors_refuses_missing_calls_and_invalid_statuses(
+def test_retry_errors_makes_missing_calls_and_refuses_invalid_statuses(
     experiment: Path,
 ) -> None:
     execute_run(
@@ -444,8 +444,12 @@ def test_retry_errors_refuses_missing_calls_and_invalid_statuses(
     rows = _rows(experiment)
 
     path.write_text("".join(json.dumps(row) + "\n" for row in rows[:2]))
-    with pytest.raises(ConfigError, match=r"missing calls by model: model-a \(1\)"):
-        plan_run(_config(experiment, retry_errors=True), experiment, model_configs={})
+    retry = _config(experiment, "model-a", "model-b", retry_errors=True)
+    plan = plan_run(retry, experiment, model_configs={})
+    assert [(m.reused, m.to_run, m.retries) for m in plan.models] == [
+        (2, 1, 0),
+        (0, 3, 0),
+    ]
 
     rows[2]["call_status"] = "unknown"
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))

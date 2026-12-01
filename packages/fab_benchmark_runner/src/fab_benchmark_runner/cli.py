@@ -219,7 +219,9 @@ def run_cmd(
         False, "--force", "-f", help="Ignore existing results and rerun all calls."
     ),
     retry_errors: bool = typer.Option(
-        False, "--retry-errors", help="Rerun only the calls that failed."
+        False,
+        "--retry-errors",
+        help="Also rerun the calls that failed, besides those not made yet.",
     ),
     model_workers: int | None = typer.Option(
         None, "--model-workers", min=1, help="How many models to run at once."

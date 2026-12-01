@@ -142,13 +142,11 @@ class _ModelState:
     model: str
     model_config: dict[str, Any]
     results_path: Path
-    results_file_exists: bool
     calls: list[_PlannedCall]
     statuses: dict[str, Any]
     pending: list[_PlannedCall] = field(default_factory=list)
     stale_count: int = 0
     retry_count: int = 0
-    missing_cached_count: int = 0
     invalid_status_count: int = 0
     rows_by_id: dict[str, dict[str, Any]] | None = None
 
@@ -370,7 +368,7 @@ def _plan_models(
         for model_name in config.models
     }
     if config.retry_errors:
-        _check_retry_caches(states)
+        _check_retry_statuses(states)
     return states
 
 
@@ -410,7 +408,6 @@ def _plan_model(
         model=model_name,
         model_config=model_config,
         results_path=results_path,
-        results_file_exists=results_path.exists(),
         calls=calls,
         statuses={
             call.result_id: stored[call.result_id]
@@ -421,9 +418,6 @@ def _plan_model(
     )
     for call in calls:
         if call.result_id not in state.statuses:
-            if config.retry_errors:
-                state.missing_cached_count += 1
-                continue
             state.pending.append(call)
             continue
         status = state.statuses[call.result_id]
@@ -438,31 +432,10 @@ def _plan_model(
     return state
 
 
-def _check_retry_caches(states: Mapping[str, _ModelState]) -> None:
-    """With retry_errors, refuse before any call unless every call has a row."""
+def _check_retry_statuses(states: Mapping[str, _ModelState]) -> None:
+    """With retry_errors, refuse before any call a row that is neither a success
+    nor an error: whether to rerun it can't be told."""
 
-    missing_models = [
-        name for name, state in states.items() if not state.results_file_exists
-    ]
-    if missing_models:
-        raise ConfigError(
-            "No results to retry for "
-            + ", ".join(missing_models)
-            + "; run without retry_errors first."
-        )
-    missing_calls = {
-        name: state.missing_cached_count
-        for name, state in states.items()
-        if state.missing_cached_count
-    }
-    if missing_calls:
-        details = ", ".join(
-            f"{name} ({count})" for name, count in missing_calls.items()
-        )
-        raise ConfigError(
-            "retry_errors needs a result for every planned call; missing calls by "
-            f"model: {details}. Run without retry_errors first."
-        )
     invalid_statuses = {
         name: state.invalid_status_count
         for name, state in states.items()

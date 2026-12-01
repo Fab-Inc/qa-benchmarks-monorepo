@@ -133,7 +133,7 @@ A run config names the experiment, the models and how to run them:
 | `env_path`                                  | A `.env` file with provider keys, for local runs                    |
 | `chunk_size`                                | Calls per model between checkpoints (default 20; `null` saves once) |
 | `model_workers`                             | Models run in parallel (default 4)                                  |
-| `force`, `retry_errors`                     | Rerun everything, or only failed calls; they can't be combined      |
+| `force`, `retry_errors`                     | Rerun everything, or failed calls too; they can't be combined       |
 
 Local paths resolve against the config file's folder. Other keys are refused, so a
 misspelled setting can't be silently ignored; `max_tokens` belongs to the experiment.
@@ -222,14 +222,16 @@ instead of overwriting the first one's results.
   exactly as before images were supported.
 - `result_id` is the first 24 hex characters of a hash of the `model_call_id`.
 
-Within a model, a result is reused when its ID exists, unless `force` is set. With
-`retry_errors`, only rows whose call failed are rerun; it refuses, before any call, to
-run calls that have no row yet. Rows whose ID is no longer planned, because the model's
-registered config changed, are dropped at the next write. Provider SDK errors, FDLLM's
-response errors (from its `dev` branch: empty, filtered or malformed responses) and
-empty responses become error rows; any other exception stops the run. An error row
-carries the provider's `stop_reason` when FDLLM reports one; `length`, `max_tokens` or
-`MAX_TOKENS` means the response ran out of tokens.
+Within a model, a result is reused when its ID exists, unless `force` is set, and a call
+with no result is made. With `retry_errors`, rows whose call failed are rerun too, so
+one run finishes a run that stopped partway, whichever of its models had started. It
+refuses, before any call, a row whose `call_status` is neither `success` nor `error`.
+Rows whose ID is no longer planned, because the model's registered config changed, are
+dropped at the next write. Provider SDK errors, FDLLM's response errors (from its `dev`
+branch: empty, filtered or malformed responses) and empty responses become error rows;
+any other exception stops the run. An error row carries the provider's `stop_reason`
+when FDLLM reports one; `length`, `max_tokens` or `MAX_TOKENS` means the response ran
+out of tokens.
 
 ## Token limits
 

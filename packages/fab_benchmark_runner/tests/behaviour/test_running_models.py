@@ -8,9 +8,10 @@ Decisions this file describes:
   runs that model.
 - A result is reused whenever its call ID already exists, so a rerun after a crash
   or timeout makes only the missing calls, and a full rerun makes none.
-- A provider failure becomes an error row; ``retry_errors`` reruns only error rows
-  and never makes new calls. Any other exception stops the run, keeping what was
-  already saved.
+- A provider failure becomes an error row, which a run reuses. ``retry_errors``
+  reruns error rows as well as making every call with no row, so one run finishes
+  a run that stopped partway, including models that never started. Any other
+  exception stops the run, keeping what was already saved.
 - Rows repeat the whole input, so each row can be read on its own.
 - Memory doesn't grow with the results stored or the number of models. Planning
   reads only each stored result's ID and status. A model's rows are loaded only
@@ -146,17 +147,29 @@ def test_an_empty_response_is_an_error(bench: Bench) -> None:
     assert bench.row("open-1")["error_type"] == "EmptyLLMResponse"
 
 
-def test_retry_errors_never_makes_new_calls(bench: Bench) -> None:
-    """Retrying is for failures already seen; it refuses, before any call, a model
-    whose results are missing."""
+def test_one_retry_run_finishes_a_run_that_stopped_partway(bench: Bench) -> None:
+    """model-a stopped with a failed call and a call not made; model-b never
+    started. A retry run makes all of them, and only them."""
 
     bench.create()
-    bench.run("model-a")
+    bench.models.fail("mcq-1", model="model-a")
+    bench.models.crash("open-1", model="model-a")
+    with pytest.raises(RuntimeError):
+        bench.run("model-a", "model-b", chunk_size=1, model_workers=1)
+    bench.models.recover("mcq-1", model="model-a")
+    bench.models.recover("open-1", model="model-a")
     bench.models.forget_calls()
 
-    with pytest.raises(ConfigError, match="No results to retry for model-b"):
-        bench.run("model-a", "model-b", retry_errors=True)
-    assert bench.models.calls == []
+    plan = bench.plan("model-a", "model-b", retry_errors=True)
+    result = bench.run("model-a", "model-b", retry_errors=True)
+
+    assert [(m.model, m.reused, m.to_run, m.retries) for m in plan.models] == [
+        ("model-a", 1, 2, 1),
+        ("model-b", 0, 3, 0),
+    ]
+    assert bench.models.called("model-a") == ["mcq-1", "open-1"]
+    assert bench.models.called("model-b") == ITEMS
+    assert (result.executed, result.errors) == (5, 0)
 
 
 def test_force_reruns_every_call(bench: Bench) -> None:
