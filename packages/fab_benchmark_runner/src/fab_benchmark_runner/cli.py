@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from pathlib import Path
 
@@ -50,8 +51,33 @@ app = typer.Typer(
 )
 
 
+class _ConsoleHandler(logging.Handler):
+    """Print the package's log messages as the command's own output: progress on
+    stdout, and warnings on stderr after their level, as in ``WARNING: …``."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = self.format(record)
+            if record.levelno >= logging.WARNING:
+                typer.echo(f"{record.levelname}: {message}", err=True)
+            else:
+                typer.echo(message)
+        except Exception:
+            self.handleError(record)
+
+
+def _log_to_console() -> None:
+    """Show the package's INFO messages and above; done once per process."""
+
+    logger = logging.getLogger("fab_benchmark_runner")
+    logger.setLevel(logging.INFO)
+    if not any(isinstance(handler, _ConsoleHandler) for handler in logger.handlers):
+        logger.addHandler(_ConsoleHandler())
+
+
 @app.callback(invoke_without_command=True)
 def _fab_bench(ctx: typer.Context) -> None:
+    _log_to_console()
     if ctx.invoked_subcommand is None:
         typer.echo(ctx.get_help())
         raise typer.Exit()

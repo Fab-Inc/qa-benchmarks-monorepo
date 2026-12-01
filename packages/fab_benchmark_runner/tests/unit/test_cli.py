@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -85,6 +86,7 @@ def test_run_then_dry_run(tmp_path: Path, fdllm_free: list) -> None:
     )
 
     assert ran.exit_code == 0, ran.output
+    assert "model-a: 2 of 2 run, 0 failed" in ran.stdout
     assert "Executed: 2" in ran.output
     assert planned.exit_code == 0, planned.output
     assert "model-a: 2 planned, 2 reused, 0 to run" in planned.output
@@ -451,3 +453,18 @@ def test_check_inputs_reports_a_file_it_cannot_read(tmp_path: Path) -> None:
 def _write_rows(path: Path, rows: list[dict[str, Any]]) -> Path:
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
     return path
+
+
+def test_log_messages_print_on_stdout_and_warnings_on_stderr(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    CliRunner().invoke(fab_bench, [])  # every command sets up the console output
+    logger = logging.getLogger("fab_benchmark_runner.jobs")
+
+    logger.info("Writing results to %s", "gs://bucket/exp")
+    logger.warning("could not upload %s", "responses.jsonl")
+
+    assert capsys.readouterr() == (
+        "Writing results to gs://bucket/exp\n",
+        "WARNING: could not upload responses.jsonl\n",
+    )

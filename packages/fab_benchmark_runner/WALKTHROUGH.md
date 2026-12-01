@@ -145,6 +145,9 @@ Images: 2 to send, each fetched and checked against its SHA-256
 
 What to check:
 
+- [ ] While it runs, it prints `gemini-3.1-flash-lite: 4 to run`, then
+  `gemini-3.1-flash-lite: 4 of 4 run, 0 failed`.
+
 - [ ] The run ends with `Executed: 4`, `Reused: 0` and `Errors: 0`.
 
 - [ ] `experiments/smoke-v1/` now also holds
@@ -333,8 +336,10 @@ gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name=
   --project="${PROJECT_ID}" --freshness=1h --order=asc --format='value(textPayload)'
 ```
 
-While it runs, a dry run on your machine shows its progress, as results are uploaded at
-each checkpoint: `fab-bench run --config "${CONFIG_URI}" --dry-run`.
+While it runs, its log shows each model's progress at every checkpoint, such as
+`gemini-3.1-flash-lite: 4 of 4 run, 0 failed`. A dry run on your machine shows it too,
+as results are uploaded at each checkpoint:
+`fab-bench run --config "${CONFIG_URI}" --dry-run`.
 
 - [ ] The execution succeeds, and its log ends with `Executed: 4`, `Reused: 0` and
   `Errors: 0`.

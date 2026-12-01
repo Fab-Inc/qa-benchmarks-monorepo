@@ -15,6 +15,10 @@ Decisions this file describes:
   reruns error rows as well as making every call with no row, so one run finishes
   a run that stopped partway, including models that never started. Any other
   exception stops the run, keeping what was already saved.
+- A run logs each model's progress at every checkpoint: how many of its calls have
+  run, and how many failed. A Cloud Run job that takes hours shows in its logs how
+  far it is. ``fab-bench`` prints these lines; from Python they go to the
+  ``fab_benchmark_runner`` logger.
 - Rows repeat the whole input, so each row can be read on its own.
 - Memory doesn't grow with the results stored or the number of models. Planning
   reads only each stored result's ID and status. A model's rows are loaded only
@@ -26,6 +30,7 @@ Decisions this file describes:
 from __future__ import annotations
 
 import json
+import logging
 import tracemalloc
 from collections.abc import Callable
 
@@ -119,6 +124,22 @@ def test_adding_a_model_later_leaves_the_other_models_files_untouched(
     assert set(bench.models.called()) == set(ITEMS)
     assert {m for m, _, _ in bench.models.calls} == {"model-b"}
     assert {name: (bench.folder() / name).read_bytes() for name in files} == before
+
+
+def test_a_run_logs_each_models_progress_at_every_checkpoint(
+    bench: Bench, caplog: pytest.LogCaptureFixture
+) -> None:
+    bench.create()
+    bench.models.fail("open-1")
+
+    with caplog.at_level(logging.INFO, logger="fab_benchmark_runner"):
+        bench.run("model-a", chunk_size=2)
+
+    assert [r.message for r in caplog.records if r.message.startswith("model-a: ")] == [
+        "model-a: 3 to run",
+        "model-a: 2 of 3 run, 0 failed",
+        "model-a: 3 of 3 run, 1 failed",
+    ]
 
 
 def test_a_run_that_stopped_resumes_where_it_stopped(bench: Bench) -> None:

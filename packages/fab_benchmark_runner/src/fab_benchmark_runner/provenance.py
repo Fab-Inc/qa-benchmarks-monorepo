@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
-import sys
+
+logger = logging.getLogger(__name__)
 
 
 def git_hash() -> str | None:
@@ -20,7 +22,7 @@ def git_hash() -> str | None:
             text=True,
         ).strip()
     except Exception as e:
-        print(f"WARNING: could not read git hash: {e}", file=sys.stderr)
+        logger.warning("could not read git hash: %s", e)
         return None
 
 
@@ -40,5 +42,5 @@ def git_dirty() -> bool | None:
         )
         return bool(status.strip())
     except Exception as e:
-        print(f"WARNING: could not read git dirty state: {e}", file=sys.stderr)
+        logger.warning("could not read git dirty state: %s", e)
         return None

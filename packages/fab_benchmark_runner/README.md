@@ -158,6 +158,12 @@ once its record is written. So a run holds at most `model_workers` models' rows.
 Library callers can use `run_job` and `plan_job`, or `execute_run` and `plan_run` on a
 local experiment folder.
 
+While it runs, each model logs a line at every checkpoint, such as
+`gemini-3.1-flash-lite: 120 of 1200 run, 3 failed`, so a long Cloud Run job shows its
+progress in its logs. `fab-bench` prints these lines, and warnings on stderr. From
+Python they go to the `fab_benchmark_runner` logger; `logging.basicConfig(level="INFO")`
+shows them.
+
 ## Images
 
 Images stay where the inputs put them, usually on GCS, and creation records each file's

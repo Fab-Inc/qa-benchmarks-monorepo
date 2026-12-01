@@ -79,20 +79,22 @@ def test_the_mirror_lives_in_the_workdir(tmp_path: Path) -> None:
 
 
 def test_a_transient_upload_failure_warns_and_is_retried_at_the_end(
-    setup: dict[str, Any], capsys: pytest.CaptureFixture[str]
+    setup: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     storage = setup["storage"]
     storage.fail_next_upload.add("exp/responses/responses_model-a.jsonl")
 
     _run(setup)
 
-    assert "WARNING: could not upload" in capsys.readouterr().err
+    assert [r.levelname for r in caplog.records if "could not upload" in r.message] == [
+        "WARNING"
+    ]
     remote = storage.objects["bucket"]["exp/responses/responses_model-a.jsonl"][1]
     assert len(remote.decode().splitlines()) == 2
 
 
 def test_a_failed_final_retry_does_not_hide_the_runs_own_failure(
-    setup: dict[str, Any], capsys: pytest.CaptureFixture[str]
+    setup: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     def crash(*_args: Any) -> dict:
         raise KeyError("run failed")
@@ -103,7 +105,7 @@ def test_a_failed_final_retry_does_not_hide_the_runs_own_failure(
     ):
         _run(setup, call_model=crash)
 
-    assert "retrying uploads failed" in capsys.readouterr().err
+    assert "retrying uploads failed" in caplog.text
 
 
 def test_a_failed_final_retry_after_a_successful_run_propagates(

@@ -7,6 +7,7 @@ checked by ``images.ImageFiles`` before any call.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
@@ -48,6 +49,8 @@ from fab_benchmark_runner.results import (
 # returns the row fields of the response, such as "output".
 CallModel = Callable[[str, ModelInput, "int | None"], Mapping[str, Any]]
 ArtifactWriteHook = Callable[[Path], None]
+
+logger = logging.getLogger(__name__)
 
 # FDLLM propagates provider SDK failures unchanged, and from its dev branch on it
 # raises LLMResponseError for responses it can't use, such as an empty one. Only
@@ -261,6 +264,14 @@ def execute_run(
         image_files.fetch(images)
     warnings = tuple(_version_warnings(experiment_dir))
     environment = run_environment()
+    logger.info(
+        "%s: %d to run and %d reused across %d model%s",
+        experiment.experiment_id,
+        sum(len(state.pending) for state in states.values()),
+        sum(len(state.calls) - len(state.pending) for state in states.values()),
+        len(states),
+        "" if len(states) == 1 else "s",
+    )
 
     def record_model(state: _ModelState, executed: int, written: bool) -> None:
         if not written:
@@ -525,12 +536,19 @@ def _run_model(
 
     Returns how many calls were made and whether the results file was written. The
     file is written only for calls to make or stale rows to drop, so only then are
-    the model's stored rows loaded.
+    the model's stored rows loaded. Each checkpoint logs the model's progress.
     """
 
     if not state.pending and not state.stale_count:
         return 0, False
     state.load_rows(force=config.force)
+    to_run = len(state.pending)
+    logger.info(
+        "%s: %d to run%s",
+        state.model,
+        to_run,
+        f", {state.stale_count} stale rows to drop" if state.stale_count else "",
+    )
 
     def checkpoint() -> None:
         save_results(state.ordered_rows(), state.results_path)
@@ -538,19 +556,25 @@ def _run_model(
             on_artifact_write(state.results_path)
 
     executed = 0
+    failed = 0
     written = False
     for chunk in _chunked(state.pending, config.chunk_size):
         for call in chunk:
-            state.rows_by_id[call.result_id] = _evaluate_call(
+            row = _evaluate_call(
                 experiment=experiment,
                 model_name=state.model,
                 call=call,
                 call_model=call_model,
                 image_files=image_files,
             )
+            state.rows_by_id[call.result_id] = row
             executed += 1
+            failed += row["call_status"] == CALL_STATUS_ERROR
         checkpoint()
         written = True
+        logger.info(
+            "%s: %d of %d run, %d failed", state.model, executed, to_run, failed
+        )
     if state.stale_count and not state.pending:
         checkpoint()
         written = True
