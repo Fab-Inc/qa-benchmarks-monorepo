@@ -48,7 +48,9 @@ def test_reads_text_and_image_inputs(tmp_path: Path) -> None:
 
     first, second = read_inputs(path)
 
-    assert first == ModelInput("sw-1", "Evaluate.", "You are a teacher.")
+    assert first == ModelInput(
+        benchmark_item_id="sw-1", prompt="Evaluate.", system_prompt="You are a teacher."
+    )
     assert second.system_prompt is None
     assert second.images == (
         ImageRef("gs://bucket/images/1042.jpg", "high"),
@@ -147,8 +149,12 @@ def test_stored_rows_need_hashes_and_keep_relative_paths() -> None:
 
 def test_write_inputs_round_trips(tmp_path: Path) -> None:
     inputs = [
-        ModelInput("a", "First?", "System."),
-        ModelInput("b", "Second?", images=(ImageRef("gs://bucket/b.png", "low"),)),
+        ModelInput(benchmark_item_id="a", prompt="First?", system_prompt="System."),
+        ModelInput(
+            benchmark_item_id="b",
+            prompt="Second?",
+            images=(ImageRef("gs://bucket/b.png", "low"),),
+        ),
     ]
 
     path = write_inputs(inputs, tmp_path / "out" / "inputs.jsonl")
@@ -244,7 +250,7 @@ def test_a_row_reports_every_problem_it_has() -> None:
 
 def test_python_values_report_every_problem_too() -> None:
     with pytest.raises(ValueError, match='as "7"; prompt must be'):
-        ModelInput(7, " ")  # type: ignore[arg-type]
+        ModelInput(benchmark_item_id=7, prompt=" ")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="Image detail must .*; Image sha256 must"):
         ImageRef("a.png", "medium", sha256="abc")
 

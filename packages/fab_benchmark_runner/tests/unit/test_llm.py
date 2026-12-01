@@ -66,7 +66,11 @@ def test_runs_call_fdllm_with_the_stored_input_and_the_experiments_limit() -> No
         "timestamp_utc": "20261116T120000_000000Z",
         "latency_seconds": 1.25,
     }
-    model_input = ModelInput("mcq-1", "Which?", "Answer with one letter.")
+    model_input = ModelInput(
+        benchmark_item_id="mcq-1",
+        prompt="Which?",
+        system_prompt="Answer with one letter.",
+    )
 
     with patch("fab_benchmark_runner.llm.call_llm", return_value=record) as call:
         payload = call_model_with_fdllm("model-a", model_input, 321)
@@ -155,7 +159,7 @@ def test_no_limit_is_passed_to_fdllm_as_none() -> None:
 
 def test_runs_hand_fdllm_the_inputs_images() -> None:
     image = ImageRef("/tmp/copy", "high", "a" * 64, source_uri="gs://b/1.png")
-    model_input = ModelInput("v-1", "Which?", images=(image,))
+    model_input = ModelInput(benchmark_item_id="v-1", prompt="Which?", images=(image,))
 
     with patch("fab_benchmark_runner.llm.call_llm", return_value=_RECORD) as call:
         call_model_with_fdllm("model-a", model_input, None)

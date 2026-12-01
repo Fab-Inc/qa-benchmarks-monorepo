@@ -74,9 +74,13 @@ class ImageRef:
         return self.uri.startswith("gs://")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class ModelInput:
-    """Everything one model call receives for one item."""
+    """Everything one model call receives for one item.
+
+    Every field is passed by name: ``prompt`` and ``system_prompt`` are both
+    strings, so swapping them by position would pass every check.
+    """
 
     benchmark_item_id: str
     prompt: str

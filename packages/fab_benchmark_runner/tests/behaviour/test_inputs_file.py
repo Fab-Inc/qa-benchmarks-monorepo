@@ -19,6 +19,8 @@ Decisions this file describes:
 - Prompts and system prompts must hold more than whitespace. No system prompt is
   written as ``null`` or left out.
 - Item IDs are strings, so a numeric ID reads the same in every row and language.
+- In Python, ``ModelInput`` takes its fields by name only: a prompt and a system
+  prompt swapped by position would pass every check and send the wrong messages.
 - An experiment stores a normalised copy, so files that differ only in key order,
   spacing, line endings or omitted optional keys are the same experiment.
 """
@@ -399,7 +401,10 @@ def test_files_that_differ_only_in_form_are_the_same_experiment(bench: Bench) ->
 def test_a_benchmark_in_python_writes_the_same_file(bench: Bench) -> None:
     from_json = _create(bench, _lines({**ITEM, "system_prompt": "Be brief."}), "json")
     path = bench.root / "written.jsonl"
-    write_inputs([ModelInput("a", ITEM["prompt"], "Be brief.")], path)
+    item = ModelInput(
+        benchmark_item_id="a", prompt=ITEM["prompt"], system_prompt="Be brief."
+    )
+    write_inputs([item], path)
 
     from_python = _create(bench, path.read_bytes(), "python")
 
@@ -408,8 +413,23 @@ def test_a_benchmark_in_python_writes_the_same_file(bench: Bench) -> None:
 
 def test_write_inputs_checks_the_same_rules(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="more than whitespace"):
-        ModelInput("a", "   ")
+        ModelInput(benchmark_item_id="a", prompt="   ")
     with pytest.raises(ValueError, match="detail must be"):
         ImageRef("figure.png", "medium")
+    items = [
+        ModelInput(benchmark_item_id="a", prompt="p"),
+        ModelInput(benchmark_item_id="a", prompt="q"),
+    ]
     with pytest.raises(ConfigError, match="duplicate"):
-        write_inputs([ModelInput("a", "p"), ModelInput("a", "q")], tmp_path / "x")
+        write_inputs(items, tmp_path / "x")
+
+
+def test_python_inputs_name_the_prompt_and_system_prompt() -> None:
+    with pytest.raises(TypeError, match="positional"):
+        ModelInput("a", "You are a teacher.", "Evaluate.")  # type: ignore[misc]
+
+    item = ModelInput(
+        benchmark_item_id="a", prompt="Evaluate.", system_prompt="You are a teacher."
+    )
+
+    assert (item.prompt, item.system_prompt) == ("Evaluate.", "You are a teacher.")
