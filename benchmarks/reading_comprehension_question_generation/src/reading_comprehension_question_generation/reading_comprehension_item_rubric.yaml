@@ -93,7 +93,7 @@ Item:
       - less_than: 1   # 1 pt: no problems at all (Pass)
   - id: item_lang_load   # I3: language load of the spoken question TODO: grade should be parametrized?
     question: |
-      Can a child at this grade {grade}, learning English as an additional language, understand the
+      Can a child at this grade learning English as an additional language, understand the
       question when they hear it? Consider words, sentence length, and how much to hold in memory.
       Yes: words and structure suit the grade.
       No:
