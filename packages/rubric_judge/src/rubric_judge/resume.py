@@ -71,6 +71,11 @@ def _call_reusable_legacy(call, section, stored_rows: dict[str, dict]) -> bool:
             r is None
             or r.get("question") != criterion.question
             or r.get("criterion_type") != criterion.criterion_type.value
+            or r.get("gated_out")
+            or (
+                r.get("response") == "N/A"
+                and (section_failed or not criterion.allows_na)
+            )
         ):
             return False
     return True
