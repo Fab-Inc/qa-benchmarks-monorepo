@@ -107,6 +107,9 @@ class Section(BaseModel):
     matching the built schema) and the item's placeholders — so a section
     can frame the call however it wants while keeping criterion/schema
     parsing.
+
+    ``allows_na`` is the section default: when true, every criterion in the
+    section may be answered ``N/A``.
     """
 
     name: str
@@ -117,6 +120,14 @@ class Section(BaseModel):
     requires_justification: bool = False
     weight: float = 1.0
     call_per: Literal["section", "question"] = "section"
+
+    @model_validator(mode="after")
+    def apply_allows_na_default(self) -> Section:
+        """A section-level ``allows_na`` turns it on for every criterion."""
+        if self.allows_na:
+            for criterion in self.criteria:
+                criterion.allows_na = True
+        return self
 
 
 def load_rubric(path: str | Path) -> dict[str, Section]:

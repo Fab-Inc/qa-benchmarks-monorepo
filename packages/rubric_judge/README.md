@@ -40,6 +40,7 @@ Language:
                                  # "question": one call per criterion
   section_preface: null          # extra guidance shown before the criteria
   requires_justification: false  # judge must justify each verdict
+  allows_na: false               # default for every criterion below
   criteria:
     - id: lang_1
       question: Is every sentence grammatical?

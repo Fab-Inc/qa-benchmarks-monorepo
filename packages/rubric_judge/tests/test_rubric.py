@@ -107,6 +107,45 @@ class TestCriterionValidation:
         )
 
 
+class TestSectionAllowsNa:
+    def test_section_flag_defaults_criteria(self):
+        section = Section(
+            name="s",
+            allows_na=True,
+            criteria=[
+                Criterion(id="a", question="?", criterion_type=CriterionType.POSITIVE),
+                Criterion(
+                    id="b",
+                    question="?",
+                    criterion_type=CriterionType.POSITIVE,
+                    allows_na=True,
+                ),
+            ],
+        )
+        assert all(c.allows_na for c in section.criteria)
+
+    def test_load_rubric_applies_section_default(self, tmp_path):
+        path = tmp_path / "r.yaml"
+        path.write_text(
+            yaml.safe_dump(
+                {
+                    "S": {
+                        "name": "S",
+                        "allows_na": True,
+                        "criteria": [
+                            {
+                                "id": "c1",
+                                "question": "q?",
+                                "criterion_type": "positive",
+                            }
+                        ],
+                    }
+                }
+            )
+        )
+        assert load_rubric(path)["S"].criteria[0].allows_na
+
+
 class TestLoadRubric:
     def test_round_trip(self, tmp_path):
         path = tmp_path / "r.yaml"
