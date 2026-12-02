@@ -27,6 +27,8 @@ from fab_benchmark_runner import (
     parse_run_config,
     plan_run,
 )
+from fab_benchmark_runner.experiment import read_experiment
+from fab_benchmark_runner.runner import _ModelState, _plan_models
 
 ITEMS = [
     {"benchmark_item_id": f"item-{n}", "prompt": f"Prompt {n}?"} for n in (1, 2, 3)
@@ -86,6 +88,127 @@ def test_checkpoints_fire_after_each_chunk_then_the_record(experiment: Path) -> 
         "write:responses_model-a.jsonl",
         "write:model-a.json",
     ]
+
+
+def test_planning_keeps_only_the_status_of_each_stored_result(
+    experiment: Path,
+) -> None:
+    def call(model, model_input, _max_tokens):
+        if model_input.benchmark_item_id == "item-2":
+            raise MistralConnectionException("down")
+        return {"output": f"STORED ANSWER {model}"}
+
+    config = _config(experiment, "model-a", "model-b")
+    execute_run(config, experiment, model_configs={}, call_model=call, registry={})
+
+    states = _plan_models(config, read_experiment(experiment), experiment, {})
+
+    assert [state.rows_by_id for state in states.values()] == [None, None]
+    assert [sorted(state.statuses.values()) for state in states.values()] == [
+        ["error", "success", "success"],
+        ["error", "success", "success"],
+    ]
+    assert "STORED ANSWER" not in repr(states)
+
+
+def _track_loaded_rows(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Record which models have their rows loaded, and the most at once."""
+
+    tracked: dict[str, Any] = {"loaded": set(), "most": 0, "loads": []}
+    load, release = _ModelState.load_rows, _ModelState.release_rows
+
+    def load_rows(self: _ModelState, *, force: bool) -> None:
+        load(self, force=force)
+        tracked["loads"].append(self.model)
+        tracked["loaded"].add(self.model)
+        tracked["most"] = max(tracked["most"], len(tracked["loaded"]))
+
+    def release_rows(self: _ModelState) -> None:
+        release(self)
+        tracked["loaded"].discard(self.model)
+
+    monkeypatch.setattr(_ModelState, "load_rows", load_rows)
+    monkeypatch.setattr(_ModelState, "release_rows", release_rows)
+    return tracked
+
+
+def test_one_worker_holds_one_models_rows_at_a_time(
+    experiment: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tracked = _track_loaded_rows(monkeypatch)
+
+    execute_run(
+        _config(experiment, "model-a", "model-b", "model-c"),
+        experiment,
+        model_configs={},
+        call_model=_echo,
+        registry={},
+    )
+
+    assert tracked["loads"] == ["model-a", "model-b", "model-c"]
+    assert (tracked["most"], tracked["loaded"]) == (1, set())
+
+
+def test_only_a_model_that_writes_loads_its_rows(
+    experiment: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """model-a is done; model-b has a row to retry; model-c has a stale row."""
+
+    def call(model, model_input, _max_tokens):
+        if (model, model_input.benchmark_item_id) == ("model-b", "item-2"):
+            raise MistralConnectionException("down")
+        return {"output": "x"}
+
+    models = ("model-a", "model-b", "model-c")
+    execute_run(
+        _config(experiment, *models),
+        experiment,
+        model_configs={},
+        call_model=call,
+        registry={},
+    )
+    stale = experiment / "responses" / "responses_model-c.jsonl"
+    stale.write_text(stale.read_text() + '{"result_id": "gone"}\n')
+    tracked = _track_loaded_rows(monkeypatch)
+
+    result = execute_run(
+        _config(experiment, *models, retry_errors=True),
+        experiment,
+        model_configs={},
+        call_model=_echo,
+        registry={},
+    )
+
+    assert tracked["loads"] == ["model-b", "model-c"]
+    assert (result.executed, result.errors) == (1, 0)
+    assert "gone" not in stale.read_text()
+
+
+def test_errors_count_every_models_rows_whether_or_not_it_ran(
+    experiment: Path,
+) -> None:
+    def call(model, model_input, _max_tokens):
+        if model_input.benchmark_item_id == "item-2":
+            raise MistralConnectionException("down")
+        return {"output": "x"}
+
+    execute_run(
+        _config(experiment, "model-a"),
+        experiment,
+        model_configs={},
+        call_model=call,
+        registry={},
+    )
+
+    result = execute_run(
+        _config(experiment, "model-a", "model-b"),
+        experiment,
+        model_configs={},
+        call_model=call,
+        registry={},
+    )
+
+    assert (result.executed, result.reused, result.errors) == (3, 3, 2)
 
 
 def test_a_null_chunk_size_saves_once_per_model(experiment: Path) -> None:
@@ -198,7 +321,8 @@ def test_a_failing_model_stops_further_models_from_starting(experiment: Path) ->
             registry={},
         )
 
-    assert started == ["model-a", "model-b"]
+    # model-a and model-b start together on two workers, in either order.
+    assert sorted(started) == ["model-a", "model-b"]
     assert len(_rows(experiment, "model-b")) == 3
 
 
@@ -310,7 +434,7 @@ def test_model_configs_are_recorded_without_secrets(experiment: Path) -> None:
     assert record["model_config"] == {"Client_Args": {"base_url": "u"}}
 
 
-def test_retry_errors_refuses_missing_calls_and_invalid_statuses(
+def test_retry_errors_makes_missing_calls_and_refuses_invalid_statuses(
     experiment: Path,
 ) -> None:
     execute_run(
@@ -320,8 +444,12 @@ def test_retry_errors_refuses_missing_calls_and_invalid_statuses(
     rows = _rows(experiment)
 
     path.write_text("".join(json.dumps(row) + "\n" for row in rows[:2]))
-    with pytest.raises(ConfigError, match=r"missing calls by model: model-a \(1\)"):
-        plan_run(_config(experiment, retry_errors=True), experiment, model_configs={})
+    retry = _config(experiment, "model-a", "model-b", retry_errors=True)
+    plan = plan_run(retry, experiment, model_configs={})
+    assert [(m.reused, m.to_run, m.retries) for m in plan.models] == [
+        (2, 1, 0),
+        (0, 3, 0),
+    ]
 
     rows[2]["call_status"] = "unknown"
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -339,15 +467,18 @@ def test_a_model_record_of_another_experiment_is_refused(
     record = json.loads(record_path.read_text())
     record["inputs_sha256"] = "other"
     record_path.write_text(json.dumps(record))
+    calls = []
 
-    with pytest.raises(ConfigError, match="belongs to experiment"):
-        execute_run(
-            _config(experiment, force=True),
-            experiment,
-            model_configs={},
-            call_model=_echo,
-            registry={},
-        )
+    def call(model, model_input, max_tokens):
+        calls.append(model_input.benchmark_item_id)
+        return {"output": "x"}
+
+    config = _config(experiment, force=True)
+    with pytest.raises(ConfigError, match="record of another experiment"):
+        plan_run(config, experiment, model_configs={})
+    with pytest.raises(ConfigError, match="record of another experiment"):
+        execute_run(config, experiment, model_configs={}, call_model=call, registry={})
+    assert calls == []
 
 
 @pytest.fixture

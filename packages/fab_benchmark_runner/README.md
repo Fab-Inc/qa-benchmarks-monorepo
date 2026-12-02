@@ -133,11 +133,16 @@ A run config names the experiment, the models and how to run them:
 | `env_path`                                  | A `.env` file with provider keys, for local runs                    |
 | `chunk_size`                                | Calls per model between checkpoints (default 20; `null` saves once) |
 | `model_workers`                             | Models run in parallel (default 4)                                  |
-| `force`, `retry_errors`                     | Rerun everything, or only failed calls; they can't be combined      |
+| `force`, `retry_errors`                     | Rerun everything, or failed calls too; they can't be combined       |
 
 Local paths resolve against the config file's folder. Other keys are refused, so a
 misspelled setting can't be silently ignored; `max_tokens` belongs to the experiment.
 Adding a model means writing another run config; nothing shared is rewritten.
+
+A run's memory doesn't grow with the results already stored or the number of models.
+Planning reads only each stored result's ID and status. A model's full rows are loaded
+when it runs, because each checkpoint rewrites its results file from them, and released
+once its record is written. So a run holds at most `model_workers` models' rows.
 
 | Command                                       | What it does                                             |
 | --------------------------------------------- | -------------------------------------------------------- |
@@ -152,6 +157,12 @@ Adding a model means writing another run config; nothing shared is rewritten.
 `--force`, `--retry-errors`, `--model-workers` and `--workdir` (default `.fab-bench`).
 Library callers can use `run_job` and `plan_job`, or `execute_run` and `plan_run` on a
 local experiment folder.
+
+While it runs, each model logs a line at every checkpoint, such as
+`gemini-3.1-flash-lite: 120 of 1200 run, 3 failed`, so a long Cloud Run job shows its
+progress in its logs. `fab-bench` prints these lines, and warnings on stderr. From
+Python they go to the `fab_benchmark_runner` logger; `logging.basicConfig(level="INFO")`
+shows them.
 
 ## Images
 
@@ -196,7 +207,8 @@ A model's record lists every run that wrote its results: when, how many calls, t
 limit, the run config, and the versions of the runner, FDLLM, Pillow and Python, plus
 the container image. Versions come from package metadata, not from the working
 directory's git checkout. A run or dry run warns when the experiment already has results
-from other runner, FDLLM or Pillow versions.
+from other runner, FDLLM or Pillow versions. Both refuse, before any call, a model's
+record that names another experiment or other inputs, such as one converted by hand.
 
 A job on an experiment on GCS works on a local copy in its workdir. It downloads the
 experiment's own files, every model's record and the results of the models it runs, and
@@ -217,14 +229,16 @@ instead of overwriting the first one's results.
   exactly as before images were supported.
 - `result_id` is the first 24 hex characters of a hash of the `model_call_id`.
 
-Within a model, a result is reused when its ID exists, unless `force` is set. With
-`retry_errors`, only rows whose call failed are rerun; it refuses, before any call, to
-run calls that have no row yet. Rows whose ID is no longer planned, because the model's
-registered config changed, are dropped at the next write. Provider SDK errors, FDLLM's
-response errors (from its `dev` branch: empty, filtered or malformed responses) and
-empty responses become error rows; any other exception stops the run. An error row
-carries the provider's `stop_reason` when FDLLM reports one; `length`, `max_tokens` or
-`MAX_TOKENS` means the response ran out of tokens.
+Within a model, a result is reused when its ID exists, unless `force` is set, and a call
+with no result is made. With `retry_errors`, rows whose call failed are rerun too, so
+one run finishes a run that stopped partway, whichever of its models had started. It
+refuses, before any call, a row whose `call_status` is neither `success` nor `error`.
+Rows whose ID is no longer planned, because the model's registered config changed, are
+dropped at the next write. Provider SDK errors, FDLLM's response errors (from its `dev`
+branch: empty, filtered or malformed responses) and empty responses become error rows;
+any other exception stops the run. An error row carries the provider's `stop_reason`
+when FDLLM reports one; `length`, `max_tokens` or `MAX_TOKENS` means the response ran
+out of tokens.
 
 ## Token limits
 
@@ -343,5 +357,8 @@ Jobs running different models can share an experiment at the same time; see
   FDLLM version can get different IDs for the same model.
 - **Responses cut off mid-answer are scored as they are.** FDLLM reports no stop reason
   for a response that isn't empty, so they can't be told apart yet.
+- **Each checkpoint rewrites the model's whole results file**, and a job uploads it each
+  time. For a model with many thousands of rows, raise `chunk_size` so this happens less
+  often.
 - **Calls within a model run one at a time.** Up to `model_workers` models run in
   parallel, so a run with one or two models gets no faster.

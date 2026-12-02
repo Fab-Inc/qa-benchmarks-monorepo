@@ -26,9 +26,11 @@ members = [
   "packages/fab_benchmark_publisher",
   "packages/primerpro",
   "packages/decodability",
+  "packages/rubric_judge",
   "benchmarks/phonics_benchmark",
   "benchmarks/linguistic_knowledge_benchmark",
   "benchmarks/decodable_text_generation",
+  "benchmarks/reading_comprehension_question_generation",
 ]
 # fab-benchmark-runner locks its own dependencies, so it can follow FDLLM's dev
 # branch while the benchmarks here stay on main. Its tests run from its own folder.

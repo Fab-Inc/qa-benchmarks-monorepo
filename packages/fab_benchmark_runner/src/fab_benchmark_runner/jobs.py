@@ -13,6 +13,7 @@ temporary folder and checks them before any call; the folder goes when it ends.
 
 from __future__ import annotations
 
+import logging
 import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -20,7 +21,6 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-import typer
 from google.api_core.exceptions import PreconditionFailed
 
 from fab_benchmark_runner import gcs
@@ -55,6 +55,8 @@ from fab_benchmark_runner.runner import (
     execute_run,
     plan_run,
 )
+
+logger = logging.getLogger(__name__)
 
 MIRRORS_DIR = "experiments"
 RUN_CONFIGS_DIR = "run-configs"
@@ -145,7 +147,7 @@ def run_job(
     _check_models_take_images(
         experiment_dir, config, model_configs, uses_fdllm=call_model is None
     )
-    typer.echo(f"Writing results to {config.experiment}")
+    logger.info("Writing results to %s", config.experiment)
 
     def push_with_warning(local_path: Path) -> None:
         try:
@@ -153,7 +155,7 @@ def run_job(
         except RunSyncConflictError:
             raise
         except Exception as e:
-            typer.echo(f"WARNING: could not upload {local_path}: {e}", err=True)
+            logger.warning("could not upload %s: %s", local_path, e)
 
     try:
         with _image_files(config, storage_client) as image_files:
@@ -170,10 +172,9 @@ def run_job(
         try:
             sync.push_pending()
         except Exception as cleanup_error:
-            typer.echo(
-                "WARNING: retrying uploads failed while preserving the original "
-                f"error: {cleanup_error}",
-                err=True,
+            logger.warning(
+                "retrying uploads failed while preserving the original error: %s",
+                cleanup_error,
             )
         raise
     sync.push_pending()
@@ -319,7 +320,7 @@ def _prepare_models(
 
 
 def _pull_job_files(sync: RunSync, config: RunConfig) -> None:
-    typer.echo(f"Reading the experiment from {config.experiment}")
+    logger.info("Reading the experiment from %s", config.experiment)
     sync.pull(select=lambda name: _is_job_file(name, config.models))
     if not (sync.run_dir / EXPERIMENT_RECORD_NAME).exists():
         raise ConfigError(f"{config.experiment} holds no experiment")

@@ -85,11 +85,15 @@ from fab_benchmark_runner import ImageRef, ModelInput, write_inputs
 write_inputs(
     [
         ModelInput(
-            "1042",
-            "Solve the problem …",
+            benchmark_item_id="1042",
+            prompt="Solve the problem …",
             images=(ImageRef("gs://bucket/mathv/images/1042.jpg", "high"),),
         ),
-        ModelInput("sw-0042", "Evaluate whether …", system_prompt="You are …"),
+        ModelInput(
+            benchmark_item_id="sw-0042",
+            prompt="Evaluate whether …",
+            system_prompt="You are …",
+        ),
     ],
     "inputs.jsonl",
 )

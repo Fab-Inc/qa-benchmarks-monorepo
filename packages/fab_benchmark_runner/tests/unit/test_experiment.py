@@ -331,7 +331,13 @@ def test_inputs_built_in_python_resolve_paths_from_the_working_folder(
     monkeypatch.chdir(tmp_path)
 
     creation = create_experiment(
-        [ModelInput("1", "Which shape?", images=(ImageRef("shape.png", "low"),))],
+        [
+            ModelInput(
+                benchmark_item_id="1",
+                prompt="Which shape?",
+                images=(ImageRef("shape.png", "low"),),
+            )
+        ],
         dest=tmp_path / "exp",
         benchmark="mathv",
         max_tokens=100,

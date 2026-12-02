@@ -116,9 +116,11 @@ def test_a_call_gets_the_copy_with_its_source_detail_and_hash(tmp_path: Path) ->
     files = ImageFiles(tmp_path / "copies", experiment_location=tmp_path)
     image = _ref("a.png", content, "low")
     files.fetch([image])
-    text = ModelInput("t", "?")
+    text = ModelInput(benchmark_item_id="t", prompt="?")
 
-    sent = files.local_input(ModelInput("v", "?", images=(image,)))
+    sent = files.local_input(
+        ModelInput(benchmark_item_id="v", prompt="?", images=(image,))
+    )
 
     [copy] = sent.images
     assert Path(copy.uri).read_bytes() == content

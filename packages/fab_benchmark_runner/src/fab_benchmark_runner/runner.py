@@ -7,6 +7,7 @@ checked by ``images.ImageFiles`` before any call.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
@@ -37,8 +38,8 @@ from fab_benchmark_runner.registry import sanitize_model_config
 from fab_benchmark_runner.results import (
     CALL_STATUS_ERROR,
     CALL_STATUS_SUCCESS,
-    error_count,
-    load_results,
+    iter_results,
+    read_result_statuses,
     save_results,
     utc_now,
 )
@@ -48,6 +49,8 @@ from fab_benchmark_runner.results import (
 # returns the row fields of the response, such as "output".
 CallModel = Callable[[str, ModelInput, "int | None"], Mapping[str, Any]]
 ArtifactWriteHook = Callable[[Path], None]
+
+logger = logging.getLogger(__name__)
 
 # FDLLM propagates provider SDK failures unchanged, and from its dev branch on it
 # raises LLMResponseError for responses it can't use, such as an empty one. Only
@@ -130,24 +133,64 @@ class _PlannedCall:
 
 @dataclass
 class _ModelState:
+    """One model's plan, and its result rows while it runs.
+
+    Planning keeps only the ``call_status`` of each stored result of a planned
+    call, by result ID: what to reuse, retry or run needs nothing more. The full
+    rows are loaded when the model runs, because each checkpoint rewrites its
+    results file from them, and released once its record is written. So a run
+    holds at most ``model_workers`` models' rows, whatever their number.
+    """
+
     model: str
     model_config: dict[str, Any]
     results_path: Path
-    results_file_exists: bool
     calls: list[_PlannedCall]
-    rows_by_id: dict[str, dict[str, Any]]
+    statuses: dict[str, Any]
     pending: list[_PlannedCall] = field(default_factory=list)
     stale_count: int = 0
     retry_count: int = 0
-    missing_cached_count: int = 0
     invalid_status_count: int = 0
+    rows_by_id: dict[str, dict[str, Any]] | None = None
+
+    def load_rows(self, *, force: bool) -> None:
+        """Load the stored rows of planned calls; stale rows are left out."""
+
+        expected = {call.result_id for call in self.calls}
+        rows: dict[str, dict[str, Any]] = {}
+        if not force and self.results_path.exists():
+            for row in iter_results(self.results_path):
+                result_id = str(row["result_id"])
+                if result_id in expected:
+                    rows[result_id] = row
+        self.rows_by_id = rows
+
+    def release_rows(self) -> None:
+        """Keep only each row's status, as planning does."""
+
+        if self.rows_by_id is None:
+            return
+        self.statuses = {
+            result_id: row.get("call_status")
+            for result_id, row in self.rows_by_id.items()
+        }
+        self.rows_by_id = None
 
     def ordered_rows(self) -> list[dict[str, Any]]:
+        if self.rows_by_id is None:
+            raise RuntimeError(f"The rows of {self.model} are not loaded")
         return [
             self.rows_by_id[call.result_id]
             for call in self.calls
             if call.result_id in self.rows_by_id
         ]
+
+    def error_count(self) -> int:
+        if self.rows_by_id is not None:
+            statuses = (row.get("call_status") for row in self.rows_by_id.values())
+        else:
+            statuses = iter(self.statuses.values())
+        return sum(status == CALL_STATUS_ERROR for status in statuses)
 
     def summary(self) -> ModelPlan:
         return ModelPlan(
@@ -203,8 +246,8 @@ def execute_run(
 ) -> RunResult:
     """Run every planned call without a reusable result, checkpointing as it goes.
 
-    Each model gets the experiment's stored inputs and its current ``max_tokens``,
-    which every row records. Before any call, ``image_files`` fetches and checks
+    Each model gets the experiment's stored inputs and its ``max_tokens``, which
+    every row records. Before any call, ``image_files`` fetches and checks
     the images of the calls to make; it is needed only when there are some. A
     model's results and record are written only by the job running it;
     ``on_artifact_write`` sees each file as it is written.
@@ -221,6 +264,14 @@ def execute_run(
         image_files.fetch(images)
     warnings = tuple(_version_warnings(experiment_dir))
     environment = run_environment()
+    logger.info(
+        "%s: %d to run and %d reused across %d model%s",
+        experiment.experiment_id,
+        sum(len(state.pending) for state in states.values()),
+        sum(len(state.calls) - len(state.pending) for state in states.values()),
+        len(states),
+        "" if len(states) == 1 else "s",
+    )
 
     def record_model(state: _ModelState, executed: int, written: bool) -> None:
         if not written:
@@ -257,7 +308,6 @@ def execute_run(
         on_artifact_write=on_artifact_write,
         after_model=record_model,
     )
-    rows = [row for state in states.values() for row in state.ordered_rows()]
     return RunResult(
         experiment_id=experiment.experiment_id,
         experiment_dir=experiment_dir,
@@ -265,7 +315,7 @@ def execute_run(
         planned=sum(len(state.calls) for state in states.values()),
         executed=sum(executed.values()),
         reused=sum(len(state.calls) - len(state.pending) for state in states.values()),
-        errors=error_count(rows),
+        errors=sum(state.error_count() for state in states.values()),
         version_warnings=warnings,
     )
 
@@ -329,7 +379,7 @@ def _plan_models(
         for model_name in config.models
     }
     if config.retry_errors:
-        _check_retry_caches(states)
+        _check_retry_statuses(states)
     return states
 
 
@@ -341,11 +391,11 @@ def _plan_model(
     model_name: str,
     model_config: dict[str, Any],
 ) -> _ModelState:
+    records.check_model_record(
+        records.model_record_path(experiment_dir, model_name), experiment
+    )
     results_path = records.results_path(experiment_dir, model_name)
-    existing_rows = {
-        str(row["result_id"]): row
-        for row in load_results(results_path, force=config.force)
-    }
+    stored = {} if config.force else read_result_statuses(results_path)
     calls = []
     for model_input in experiment.inputs:
         model_call_id = ids.model_call_id(
@@ -372,59 +422,34 @@ def _plan_model(
         model=model_name,
         model_config=model_config,
         results_path=results_path,
-        results_file_exists=results_path.exists(),
         calls=calls,
-        rows_by_id={
-            call.result_id: existing_rows[call.result_id]
+        statuses={
+            call.result_id: stored[call.result_id]
             for call in calls
-            if call.result_id in existing_rows
+            if call.result_id in stored
         },
-        stale_count=len(set(existing_rows) - expected_ids),
+        stale_count=len(stored.keys() - expected_ids),
     )
     for call in calls:
-        existing = state.rows_by_id.get(call.result_id)
-        if existing is None:
-            if config.retry_errors:
-                state.missing_cached_count += 1
-                continue
+        if call.result_id not in state.statuses:
             state.pending.append(call)
             continue
-        if config.retry_errors and existing.get("call_status") not in {
+        status = state.statuses[call.result_id]
+        if config.retry_errors and status not in {
             CALL_STATUS_ERROR,
             CALL_STATUS_SUCCESS,
         }:
             state.invalid_status_count += 1
-        if config.retry_errors and existing.get("call_status") == CALL_STATUS_ERROR:
+        if config.retry_errors and status == CALL_STATUS_ERROR:
             state.retry_count += 1
             state.pending.append(call)
     return state
 
 
-def _check_retry_caches(states: Mapping[str, _ModelState]) -> None:
-    """With retry_errors, refuse before any call unless every call has a row."""
+def _check_retry_statuses(states: Mapping[str, _ModelState]) -> None:
+    """With retry_errors, refuse before any call a row that is neither a success
+    nor an error: whether to rerun it can't be told."""
 
-    missing_models = [
-        name for name, state in states.items() if not state.results_file_exists
-    ]
-    if missing_models:
-        raise ConfigError(
-            "No results to retry for "
-            + ", ".join(missing_models)
-            + "; run without retry_errors first."
-        )
-    missing_calls = {
-        name: state.missing_cached_count
-        for name, state in states.items()
-        if state.missing_cached_count
-    }
-    if missing_calls:
-        details = ", ".join(
-            f"{name} ({count})" for name, count in missing_calls.items()
-        )
-        raise ConfigError(
-            "retry_errors needs a result for every planned call; missing calls by "
-            f"model: {details}. Run without retry_errors first."
-        )
     invalid_statuses = {
         name: state.invalid_status_count
         for name, state in states.items()
@@ -459,15 +484,18 @@ def _run_models_in_parallel(
 
     def run(model_name: str) -> int:
         state = states[model_name]
-        executed, written = _run_model(
-            config=config,
-            experiment=experiment,
-            state=state,
-            call_model=call_model,
-            image_files=image_files,
-            on_artifact_write=on_artifact_write,
-        )
-        after_model(state, executed, written)
+        try:
+            executed, written = _run_model(
+                config=config,
+                experiment=experiment,
+                state=state,
+                call_model=call_model,
+                image_files=image_files,
+                on_artifact_write=on_artifact_write,
+            )
+            after_model(state, executed, written)
+        finally:
+            state.release_rows()
         return executed
 
     waiting = list(config.models)
@@ -506,8 +534,21 @@ def _run_model(
 ) -> tuple[int, bool]:
     """Run one model's pending calls in item order, checkpointing each chunk.
 
-    Returns how many calls were made and whether the results file was written.
+    Returns how many calls were made and whether the results file was written. The
+    file is written only for calls to make or stale rows to drop, so only then are
+    the model's stored rows loaded. Each checkpoint logs the model's progress.
     """
+
+    if not state.pending and not state.stale_count:
+        return 0, False
+    state.load_rows(force=config.force)
+    to_run = len(state.pending)
+    logger.info(
+        "%s: %d to run%s",
+        state.model,
+        to_run,
+        f", {state.stale_count} stale rows to drop" if state.stale_count else "",
+    )
 
     def checkpoint() -> None:
         save_results(state.ordered_rows(), state.results_path)
@@ -515,19 +556,25 @@ def _run_model(
             on_artifact_write(state.results_path)
 
     executed = 0
+    failed = 0
     written = False
     for chunk in _chunked(state.pending, config.chunk_size):
         for call in chunk:
-            state.rows_by_id[call.result_id] = _evaluate_call(
+            row = _evaluate_call(
                 experiment=experiment,
                 model_name=state.model,
                 call=call,
                 call_model=call_model,
                 image_files=image_files,
             )
+            state.rows_by_id[call.result_id] = row
             executed += 1
+            failed += row["call_status"] == CALL_STATUS_ERROR
         checkpoint()
         written = True
+        logger.info(
+            "%s: %d of %d run, %d failed", state.model, executed, to_run, failed
+        )
     if state.stale_count and not state.pending:
         checkpoint()
         written = True

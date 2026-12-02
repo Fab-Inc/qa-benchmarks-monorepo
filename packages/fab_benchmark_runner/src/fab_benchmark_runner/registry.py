@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
@@ -18,6 +19,8 @@ from fab_benchmark_runner import gcs
 from fab_benchmark_runner.config import RunConfig
 from fab_benchmark_runner.errors import ConfigError
 from fab_benchmark_runner.results import file_sha256
+
+logger = logging.getLogger(__name__)
 
 CUSTOM_MODELS_BUCKET = "fab-open-configs"
 CUSTOM_MODELS_FILE_NAME = "custom_models.yaml"
@@ -152,7 +155,7 @@ def download_pinned_registry(
         bucket_name, object_name = gcs.parse_gs_uri(source_uri)
     except ValueError as e:
         raise ConfigError(f"Invalid custom_models_uri: {e}") from e
-    print(f"Reading pinned model registry from {source_uri}")
+    logger.info("Reading pinned model registry from %s", source_uri)
     destination = destination.expanduser().resolve()
     with _temporary_sibling(destination) as temporary_path:
         gcs.download_file(
