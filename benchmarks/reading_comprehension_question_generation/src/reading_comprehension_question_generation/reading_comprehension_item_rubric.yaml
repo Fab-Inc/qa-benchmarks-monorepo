@@ -1,0 +1,103 @@
+# Reading Comprehension Question Generation (RCQG) rubric: item criteria.
+# Draft criteria for testing
+Item:
+  name: Item criteria (v0.2)
+  allows_na: false
+  weight: 1.0
+  gating_question: null
+  section_preface: null
+  requires_justification: false
+  criteria:
+
+  # Evidence for multiple criteria
+  - id: answer_sources
+    question: >
+      Before rating anything else, list every sentence in the text that answers the question,
+      or helps a child infer the answer. Return an empty list if no sentence does.
+    criterion_type: evidence_list
+    allows_na: false
+    evidence: true
+    evidence_items:
+      quote: str
+    scoring_rules: []   # evidence-only: collected for G3 and I4, not scored
+
+  # ---- Gates (Pass/Fail only). Yes = Fail. ----
+  - id: gate_text_sufficient   # G1: text is sufficient to answer the question
+    question: |
+      The text neither states the answer nor gives the information needed to infer it.
+    criterion_type: fail_condition
+    allows_na: false
+    evidence: true
+  - id: gate_text_necessary   # G2: text is necessary to answer the question
+    question: | # TODO: review the wording
+      The text is not necessary to answer the question correctly. For example, a child could answer it
+      from general knowledge alone or from the question itself. This includes questions where the
+      answer key accepts any one of several answers and one of them is common knowledge (for example,
+      'a wedding' as an occasion for drumming).
+    criterion_type: fail_condition
+    allows_na: false
+    evidence: true
+  - id: gate_answer_correct   # G3: answer is correct
+    question: |
+      The answer is incorrect.
+    criterion_type: fail_condition
+    allows_na: false
+    evidence: true
+  - id: gate_true_premise   # G4: question assumes a true premise
+    question: |
+      The question assumes something false (for example, asks why a character did something they never
+      did) or a claim that the text does not support.
+    criterion_type: fail_condition
+    allows_na: false
+    evidence: true
+
+  # ---- Item criteria (pass/fail). Yes = Pass. ----
+  - id: item_skill_scope   # I1: skill in scope. TODO: parse
+    question: |
+      Is the question literal, or inferential from the text? Check the label against the
+      sentence or sentences that answer the question: if one sentence answers it, it is
+      literal, even when the question uses 'why' or words that are not in the text.
+
+      - "Literal":	The answer is stated in one sentence of the text.
+      - "Text-connecting inference":	The answer requires linking information from two or more sentences: causes and effects in different sentences, or working out who or what a pronoun refers to.
+      - "Gap-filling inference":	The answer needs the text plus a small piece of knowledge that virtually all Grade 1 to 4 children in Kenya share. In scope only under that condition.
+      - "Out of scope":	Prediction, opinion, personal response, summarising, or judging the author or text.
+    criterion_type: evidence_list
+    allows_na: false
+    evidence: true
+    evidence_items:
+      target_skill: [literal, inferential-connecting, inferential-gap-filling, out-of-scope]
+
+  - id: item_lang_clarity   # I2: clear, with one intended answer
+    question: |
+      Will a child understand what is being asked, and is there a clear right answer or short
+      list of right answers?
+      "pass": asks one thing; the right answer is clear.
+      "revise":
+        - slightly vague or double-barrelled
+        - a pronoun in the spoken question that could refer to two characters (for example,
+          'after he jumped')
+        - a question that invites a general answer when the text gives a specific one (for
+          example, 'a chair' when the text says 'a very high chair')
+      "fail":
+        - so vague that many unrelated answers could count
+    criterion_type: evidence_list
+    evidence_items: &pass_revise_fail
+      quote: str
+      reason: str
+      rating: [pass, revise, fail]
+    scoring_rules: &pass_revise_fail_rules
+      - where: {field: rating, in: fail}
+        less_than: 1   # 1 pt: no Fail
+      - less_than: 1   # 1 pt: no problems at all (Pass)
+  - id: item_lang_load   # I3: language load of the spoken question TODO: grade should be parametrized?
+    question: |
+      Can a child at this grade {grade}, learning English as an additional language, understand the
+      question when they hear it? Consider words, sentence length, and how much to hold in memory.
+      Yes: words and structure suit the grade.
+      No:
+        - one hard word, or a long sentence that simpler wording would avoid
+        - several hard words, or a structure the child is unlikely to follow by ear
+    criterion_type: positive
+    allows_na: false
+    evidence: true

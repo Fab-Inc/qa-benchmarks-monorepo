@@ -1,0 +1,54 @@
+# Reading Comprehension Question Generation (RCQG) rubric: set criteria.
+# Draft criteria for testing.
+Set:
+  name: Set criteria
+  allows_na: false
+  requires_justification: false
+  weight: 1.0
+  section_preface: null
+  criteria:
+  # ---- S3-S6 ----
+  - id: set_no_repetition   # S3: no repetition
+    question: |
+      Does each question check a different idea? Quote any two questions that check the same
+      idea.
+      Yes: each question checks something different.
+      No:
+        - two questions overlap
+        - most questions repeat one pattern or fact
+    criterion_type: positive
+    allows_na: false
+    evidence: true
+  - id: set_no_cueing   # S4: no cueing
+    question: |
+      Does every question avoid giving away the answer to another question? Quote any question
+      that does, and the question whose answer it gives away.
+      Yes: no question hints at another's answer.
+      No:
+        - one question hints at another's answer
+        - several do
+    criterion_type: positive
+    allows_na: false
+    evidence: true
+  - id: set_coverage   # S5: coverage of the text
+    question: |
+      Do the questions draw on the beginning, middle and end of the text (or the main parts of
+      an informational text)? Say which part each question draws on.
+      Yes: spread across the text.
+      No:
+        - clustered in one part
+        - all on one detail
+    criterion_type: positive
+    allows_na: false
+    evidence: true
+  - id: set_order   # S6: order
+    question: |
+      Do the questions follow the order of the text? Say where in the text each question's answer
+      is found.
+      Yes: the questions follow the order of the text.
+      No:
+        - one question out of order
+        - no order
+    criterion_type: positive
+    allows_na: false
+    evidence: true
