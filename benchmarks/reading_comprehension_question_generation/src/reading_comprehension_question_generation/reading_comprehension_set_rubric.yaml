@@ -6,6 +6,7 @@ Set:
   requires_justification: false
   weight: 1.0
   section_preface: null
+  call_per: question  # TODO: see how well per-rubric (entire rubric in one go) does. Could save costs.
   criteria:
   # ---- S3-S6 ----
   - id: set_no_repetition   # S3: no repetition

@@ -7,6 +7,7 @@ Item:
   gating_question: null
   section_preface: null
   requires_justification: false
+  call_per: question  # TODO: see how well per-rubric (entire rubric in one go) does. Could save costs.
   criteria:
 
   # Evidence for multiple criteria
