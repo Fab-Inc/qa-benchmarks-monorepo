@@ -39,9 +39,14 @@ jobs:
           --cov=phonics_benchmark
           --cov=linguistic_knowledge_benchmark
           --cov=decodable_text_generation
+          --cov=reading_comprehension_question_generation
           --cov-branch
           --cov-report=term-missing
           --cov-fail-under=95
+
+      - name: Run fab-benchmark-runner tests (Python 3.12, its own lock)
+        working-directory: packages/fab_benchmark_runner
+        run: uv run --frozen --python 3.12 pytest -v
 
       - name: Run pre-commit (non-Windows only)
         if: matrix.os != 'windows-latest'
