@@ -367,7 +367,15 @@ def _answer_data(call: JudgeCall, answer: CallAnswer | None) -> dict[str, Any] |
     if answer.data is not None:
         return answer.data
     if answer.response_text is not None:
-        return _parse_response(answer.response_text, call.response_schema)
+        try:
+            return _parse_response(answer.response_text, call.response_schema)
+        except Exception as exc:
+            logger.warning(
+                "%s: could not parse stored response_text: %s: %s",
+                call.label,
+                type(exc).__name__,
+                exc,
+            )
     return None
 
 

@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from rubric_judge.engine import evaluate_text
+from rubric_judge.engine import CallAnswer, assemble_judgment, evaluate_text
+from rubric_judge.plan import JudgeItem, plan_judgment
 from rubric_judge.rubric import Criterion, CriterionType, Section
 
 
@@ -347,3 +348,29 @@ class TestJustificationSections:
         row = out["sections"]["A"][0]
         assert row["response"] == "Yes"
         assert row["evidence"] == "the deciding sentence"
+
+
+class TestStoredAnswers:
+    def test_raw_text_answer_parses_lazily(self):
+        rubric = {"A": _section(_crit("a1"))}
+        plan = plan_judgment(JudgeItem(text="t"), rubric=rubric)
+        answers = {
+            plan.calls[0].key: CallAnswer(
+                key=plan.calls[0].key, response_text='{"a1": "Yes"}'
+            )
+        }
+        out = assemble_judgment(plan, answers)
+        assert out["sections"]["A"][0]["response"] == "Yes"
+        assert not out["failed_sections"]
+
+    def test_unparseable_raw_text_marks_section_failed(self):
+        rubric = {"A": _section(_crit("a1"))}
+        plan = plan_judgment(JudgeItem(text="t"), rubric=rubric)
+        answers = {
+            plan.calls[0].key: CallAnswer(
+                key=plan.calls[0].key, response_text="not json at all"
+            )
+        }
+        out = assemble_judgment(plan, answers)
+        assert out["failed_sections"] == ["A"]
+        assert out["sections"]["A"][0]["response"] == "N/A"
