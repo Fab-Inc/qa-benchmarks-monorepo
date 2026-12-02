@@ -193,7 +193,18 @@ def _criteria_entries(
     results = []
     for criterion in criteria:
         criterion_data = result_data.get(criterion.id)
-        if requires_justification:
+        if criterion.criterion_type == CriterionType.EVIDENCE_LIST:
+            entry = {"response": None, "evidence": []}
+            if isinstance(criterion_data, dict):
+                # evidence_fields criteria return {**scalar fields, "items": [...]}
+                entry["fields"] = {
+                    k: criterion_data.get(k) for k in criterion.evidence_fields or {}
+                }
+                items = criterion_data.get("items")
+                entry["evidence"] = items if isinstance(items, list) else []
+            elif isinstance(criterion_data, list):
+                entry["evidence"] = criterion_data
+        elif requires_justification:
             entry = {
                 "response": (
                     criterion_data.get("response", "No")
@@ -211,17 +222,12 @@ def _criteria_entries(
                     else None
                 ),
             }
-        elif criterion.criterion_type == CriterionType.EVIDENCE_LIST:
-            entry = {"response": None, "evidence": []}
-            if isinstance(criterion_data, dict):
-                # evidence_fields criteria return {**scalar fields, "items": [...]}
-                entry["fields"] = {
-                    k: criterion_data.get(k) for k in criterion.evidence_fields or {}
-                }
-                items = criterion_data.get("items")
-                entry["evidence"] = items if isinstance(items, list) else []
-            elif isinstance(criterion_data, list):
-                entry["evidence"] = criterion_data
+            if criterion.evidence:
+                entry["evidence"] = (
+                    criterion_data.get("evidence", "")
+                    if isinstance(criterion_data, dict)
+                    else ""
+                )
         elif criterion.evidence:
             entry = {
                 "response": (

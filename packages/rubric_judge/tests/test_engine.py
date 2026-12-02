@@ -234,3 +234,116 @@ class TestCallPer:
         responses = {r["criterion_id"]: r for r in out["sections"]["A"]}
         assert responses["a1"]["response"] == "Yes"
         assert responses["a2"]["gated_out"] is True
+
+
+class TestJustificationSections:
+    def test_verdict_criteria_get_justified_rows(self):
+        rubric = {
+            "A": _section(
+                _crit("a1"), _crit("a2", allows_na=True), requires_justification=True
+            )
+        }
+        llm = _stub_llm(
+            {
+                frozenset({"a1", "a2"}): {
+                    "a1": {
+                        "justification": "it fails",
+                        "response": "No",
+                        "severity": "Major",
+                    },
+                    "a2": {
+                        "justification": "does not apply",
+                        "response": "N/A",
+                        "severity": None,
+                    },
+                }
+            }
+        )
+        out = evaluate_text(
+            "text",
+            rubric=rubric,
+            tags=set(),
+            judge_model="m",
+            llm=llm,
+            verbose=False,
+        )
+        rows = {r["criterion_id"]: r for r in out["sections"]["A"]}
+        assert rows["a1"] == {
+            "criterion_id": "a1",
+            "question": "q?",
+            "criterion_type": "positive",
+            "response": "No",
+            "justification": "it fails",
+            "severity": "Major",
+        }
+        assert rows["a2"]["response"] == "N/A"
+        assert rows["a2"]["severity"] is None
+
+    def test_evidence_list_keeps_item_shape(self):
+        rubric = {
+            "A": _section(
+                _crit("a1"),
+                Criterion(
+                    id="e1",
+                    question="List every problem.",
+                    criterion_type=CriterionType.EVIDENCE_LIST,
+                    evidence_items={"quote": "str", "severity": ["low", "high"]},
+                ),
+                requires_justification=True,
+            )
+        }
+        calls = []
+        llm = _stub_llm(
+            {
+                frozenset({"a1", "e1"}): {
+                    "a1": {
+                        "justification": "ok",
+                        "response": "Yes",
+                        "severity": None,
+                    },
+                    "e1": [{"quote": "bad phrase", "severity": "high"}],
+                }
+            },
+            calls,
+        )
+        out = evaluate_text(
+            "text",
+            rubric=rubric,
+            tags=set(),
+            judge_model="m",
+            llm=llm,
+            verbose=False,
+        )
+        rows = {r["criterion_id"]: r for r in out["sections"]["A"]}
+        assert rows["e1"]["criterion_type"] == "evidence_list"
+        assert rows["e1"]["response"] is None
+        assert rows["e1"]["evidence"] == [{"quote": "bad phrase", "severity": "high"}]
+        assert "JSON array" in calls[0]
+
+    def test_evidence_criterion_keeps_evidence(self):
+        rubric = {
+            "A": _section(_crit("a1", evidence=True), requires_justification=True)
+        }
+        llm = _stub_llm(
+            {
+                frozenset({"a1"}): {
+                    "a1": {
+                        "justification": "close call",
+                        "response": "Yes",
+                        "severity": None,
+                        "evidence": "the deciding sentence",
+                    }
+                }
+            }
+        )
+        out = evaluate_text(
+            "text",
+            rubric=rubric,
+            tags=set(),
+            judge_model="m",
+            llm=llm,
+            verbose=False,
+        )
+        row = out["sections"]["A"][0]
+        assert row["response"] == "Yes"
+        assert row["evidence"] == "the deciding sentence"

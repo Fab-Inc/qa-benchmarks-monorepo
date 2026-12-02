@@ -264,14 +264,6 @@ def _plan_section(
     )
 
 
-class CriterionResponseWithJustification(BaseModel):
-    """Per-criterion value for sections requiring justification."""
-
-    justification: str
-    response: Literal["Yes", "No"]
-    severity: Literal["Minor", "Major"] | None = None
-
-
 def _evidence_item_model(criterion) -> type[BaseModel]:
     """Item model for one criterion's ``evidence_items`` declaration."""
     item_fields = {
@@ -303,58 +295,85 @@ def _model_name(section_name: str) -> str:
     return re.sub(r"\W+", "", section_name).replace("and", "And") + "Response"
 
 
+def _criterion_field(criterion) -> tuple[Any, Any]:
+    """The ``(type, default)`` response-field spec one criterion contributes."""
+    if criterion.criterion_type == CriterionType.EVIDENCE_LIST:
+        if criterion.evidence_fields:
+            obj_fields = {name: (str, ...) for name in criterion.evidence_fields}
+            if criterion.evidence_items:
+                obj_fields["items"] = (
+                    list[_evidence_item_model(criterion)],
+                    ...,
+                )
+            model_name = (
+                f"EvidenceList{re.sub(r'[^a-zA-Z0-9]', '', criterion.id).title()}"
+            )
+            return (create_model(model_name, **obj_fields), ...)
+        return (list[_evidence_item_model(criterion)], ...)
+    if criterion.evidence:
+        return (_criterion_evidence_model(criterion), ...)
+    field_type = (
+        Literal["Yes", "No", "N/A"] if criterion.allows_na else Literal["Yes", "No"]
+    )
+    return (field_type, ...)
+
+
 def create_section_response_model(section_name: str, criteria: list) -> type[BaseModel]:
     """Build the response model for a call: one field per criterion id.
 
     Criteria flagged ``evidence: true`` get a ``{response, evidence}``
     object field; all others stay plain Yes/No(/N/A).
     """
-    fields: dict[str, Any] = {}
-    for criterion in criteria:
-        if criterion.criterion_type == CriterionType.EVIDENCE_LIST:
-            if criterion.evidence_fields:
-                obj_fields = {name: (str, ...) for name in criterion.evidence_fields}
-                if criterion.evidence_items:
-                    obj_fields["items"] = (
-                        list[_evidence_item_model(criterion)],
-                        ...,
-                    )
-                model_name = (
-                    f"EvidenceList{re.sub(r'[^a-zA-Z0-9]', '', criterion.id).title()}"
-                )
-                fields[criterion.id] = (
-                    create_model(
-                        model_name,
-                        **obj_fields,
-                    ),
-                    ...,
-                )
-            else:
-                fields[criterion.id] = (
-                    list[_evidence_item_model(criterion)],
-                    ...,
-                )
-        elif criterion.evidence:
-            fields[criterion.id] = (_criterion_evidence_model(criterion), ...)
-        else:
-            field_type = (
-                Literal["Yes", "No", "N/A"]
-                if criterion.allows_na
-                else Literal["Yes", "No"]
-            )
-            fields[criterion.id] = (field_type, ...)
-    return create_model(_model_name(section_name), **fields)
+    return create_model(
+        _model_name(section_name),
+        **{c.id: _criterion_field(c) for c in criteria},
+    )
+
+
+def _justified_criterion_model(criterion) -> type[BaseModel]:
+    """Justification model for one verdict criterion."""
+    response_type = (
+        Literal["Yes", "No", "N/A"] if criterion.allows_na else Literal["Yes", "No"]
+    )
+    fields: dict[str, Any] = {
+        "justification": (str, ...),
+        "response": (response_type, ...),
+        "severity": (Literal["Minor", "Major"] | None, None),
+    }
+    if criterion.evidence:
+        fields["evidence"] = (
+            (
+                list[_evidence_item_model(criterion)]
+                if criterion.evidence_items
+                else str
+            ),
+            ...,
+        )
+    return create_model(
+        f"Justified{re.sub(r'[^a-zA-Z0-9]', '', criterion.id).title()}",
+        **fields,
+    )
 
 
 def create_section_response_model_with_justification(
     section_name: str, criteria: list
 ) -> type[BaseModel]:
-    """Response model for sections where each criterion needs a rationale."""
-    fields: dict[str, Any] = {
-        criterion.id: (CriterionResponseWithJustification, ...)
-        for criterion in criteria
-    }
-    return create_model(_model_name(section_name), **fields)
+    """Response model for sections where each criterion needs a rationale.
+
+    Evidence-list criteria keep their normal item shape — they have no
+    verdict to justify.
+    """
+    return create_model(
+        _model_name(section_name),
+        **{
+            c.id: (
+                _criterion_field(c)
+                if c.criterion_type == CriterionType.EVIDENCE_LIST
+                else (_justified_criterion_model(c), ...)
+            )
+            for c in criteria
+        },
+    )
 
 
 def build_section_prompt(
@@ -396,52 +415,70 @@ def _criteria_text(criteria: list) -> str:
     )
 
 
+def _evidence_list_instruction(criteria: list) -> str:
+    """Instructions describing the evidence_list criteria's value shape."""
+    if not any(c.criterion_type == CriterionType.EVIDENCE_LIST for c in criteria):
+        return ""
+    text = (
+        " For criteria that ask for a list, the value is instead a "
+        "JSON array of objects with the properties named in the "
+        "question (empty array if none found)."
+    )
+    if any(c.evidence_fields for c in criteria):
+        text += (
+            " Where the criterion also asks for other named output, "
+            "the value is an object {field_name: <value>, ..., "
+            '"items": <the array>} instead.'
+        )
+    return text
+
+
+def _evidence_items_note(criteria: list) -> str:
+    if not any(c.evidence_items for c in criteria):
+        return ""
+    return (
+        " Where the criterion asks for a list, "
+        '"evidence" is a JSON array of objects with the properties '
+        "named in the question (empty array if none found)."
+    )
+
+
 def _response_instruction(criteria: list, requires_justification: bool) -> str:
     """The response-shape instructions matching the built response schema."""
+    any_allows_na = any(c.allows_na for c in criteria)
+    any_evidence = any(c.evidence for c in criteria)
+    na_note = ' or "N/A" (N/A only where indicated as allowed)' if any_allows_na else ""
     if requires_justification:
-        return (
+        response_instruction = (
             "For each criterion:\n"
-            '- Respond with "Yes" or "No"\n'
+            f'- Respond with "Yes" or "No"{na_note}\n'
             "- Provide a brief justification for your selection\n"
             '- If "No", specify whether this is a "Minor" or "Major" issue\n\n'
             "Respond with a JSON object where each key is the criterion ID and "
             'the value is an object containing "justification", "response", and '
             '"severity" (null if response is "Yes").'
-        )
-    any_allows_na = any(c.allows_na for c in criteria)
-    any_evidence = any(c.evidence for c in criteria)
+        ) + _evidence_list_instruction(criteria)
+        if any_evidence:
+            response_instruction += (
+                "\n\nFor criteria marked *(include evidence)*, the value "
+                'object also contains "evidence": the words or sentences '
+                "from the text that determine your answer."
+            ) + _evidence_items_note(criteria)
+        return response_instruction
     example_id = criteria[0].id if criteria else "criterion_1"
-    na_note = ' or "N/A" (N/A only where indicated as allowed)' if any_allows_na else ""
     response_instruction = (
         f'For each criterion, respond with exactly "Yes" or "No"{na_note}.\n\n'
         "Respond with a JSON object where each key is the criterion ID "
         f'(e.g., "{example_id}") and the value is your response.'
     )
-    if any(c.criterion_type == CriterionType.EVIDENCE_LIST for c in criteria):
-        response_instruction += (
-            " For criteria that ask for a list, the value is instead a "
-            "JSON array of objects with the properties named in the "
-            "question (empty array if none found)."
-        )
-        if any(c.evidence_fields for c in criteria):
-            response_instruction += (
-                " Where the criterion also asks for other named output, "
-                "the value is an object {field_name: <value>, ..., "
-                '"items": <the array>} instead.'
-            )
+    response_instruction += _evidence_list_instruction(criteria)
     if any_evidence:
         response_instruction += (
             "\n\nFor criteria marked *(include evidence)*, the value is an "
             'object {"evidence": <the words or '
             "sentences from the text that determine your answer>, "
             '"response": <your answer>} instead.'
-        )
-        if any(c.evidence_items for c in criteria):
-            response_instruction += (
-                " Where the criterion asks for a list, "
-                '"evidence" is a JSON array of objects with the properties '
-                "named in the question (empty array if none found)."
-            )
+        ) + _evidence_items_note(criteria)
     return response_instruction
 
 

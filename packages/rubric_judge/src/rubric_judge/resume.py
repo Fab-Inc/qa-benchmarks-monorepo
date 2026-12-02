@@ -52,14 +52,19 @@ def partition_calls(
         stored_rows = {
             r["criterion_id"]: r for r in row.get("sections", {}).get(section.name, [])
         }
+        section_failed = section.name in (row.get("failed_sections") or ())
         for call in section.calls:
             (
-                reusable if _call_reusable_legacy(call, section, stored_rows) else stale
+                reusable
+                if _call_reusable_legacy(call, section, stored_rows, section_failed)
+                else stale
             ).add(call.key)
     return reusable, stale
 
 
-def _call_reusable_legacy(call, section, stored_rows: dict[str, dict]) -> bool:
+def _call_reusable_legacy(
+    call, section, stored_rows: dict[str, dict], section_failed: bool
+) -> bool:
     """Conservative reuse for rows stored before ``call_shas`` existed."""
     by_id = {c.id: c for c in section.criteria}
     for cid in call.criterion_ids:
@@ -72,8 +77,12 @@ def _call_reusable_legacy(call, section, stored_rows: dict[str, dict]) -> bool:
             or r.get("question") != criterion.question
             or r.get("criterion_type") != criterion.criterion_type.value
             or r.get("gated_out")
+            # N/A means the call failed when the criterion can't answer N/A,
+            # or when its section was flagged failed. Ensemble ties are real
+            # verdicts, not failures.
             or (
                 r.get("response") == "N/A"
+                and not r.get("tie")
                 and (section_failed or not criterion.allows_na)
             )
         ):
