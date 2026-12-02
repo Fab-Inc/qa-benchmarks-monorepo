@@ -8,7 +8,7 @@ returns a mapping with ``"response_text"``. Optional ``tokens_used``,
 ``latency_seconds`` and ``model_version`` keys are recorded verbatim in
 ``token_usage``. A ``fab_benchmark_runner`` run can replace the callable:
 feed ``plan.inputs_rows(item_id)`` to the runner and wrap each row's
-output in ``CallAnswer(response_text=...)``.
+output in ``CallAnswer(key=call.key, response_text=...)``.
 
 ``assemble_judgment`` is pure phase 3: parsed (or raw-text) answers plus
 the plan's rubric produce the judgment record ``evaluate_text`` writes,
