@@ -1,7 +1,7 @@
 # Reading Comprehension Question Generation (RCQG) rubric: item criteria.
 # Draft criteria for testing
 Item:
-  name: Item criteria (v0.2)
+  name: Question-answer Pair Criteria (v0.2)
   allows_na: false
   weight: 1.0
   gating_question: null
