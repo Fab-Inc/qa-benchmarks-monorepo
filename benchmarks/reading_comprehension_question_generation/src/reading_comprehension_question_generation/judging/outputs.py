@@ -165,6 +165,10 @@ def _model_summary(
         if status["model"] == model and status["extracted_pairs"] == 0
     )
     missing = [pair for pair in result.passage_missing if pair["model"] == model]
+
+    # TODO: identify metrics we want to report in the judgment summary
+    # e.g. mean across all pairs, or mean across all set judgments might not be
+    # insightful
     mean_pair, pairs_scored = _mean_score(pair_rows)
     mean_set, sets_scored = _mean_score(set_rows)
     item_scores, unscored = _benchmark_item_scores(

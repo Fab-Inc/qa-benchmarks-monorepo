@@ -5,6 +5,8 @@ Every judge is the ``FakeJudge`` stand-in from ``conftest.py``; no provider or
 network call is made. Rubric edits use temporary copies (``use_rubrics``), never
 the committed draft rubrics. Expected criterion and call counts are read from the
 loaded rubrics, not hard-coded, so the tests keep working as the drafts change.
+The step passes no tags, so a criterion with a ``gating`` tag is recorded in every
+row but never sent to the judge; call counts use the criteria that apply.
 """
 
 import json
@@ -31,7 +33,12 @@ from reading_comprehension_question_generation.judging import (
 )
 from reading_comprehension_question_generation.judging import inputs as judging_inputs
 from reading_comprehension_question_generation.utils import read_jsonl
-from rubric_judge import load_rubric, rubric_sha256, score_judgment
+from rubric_judge import (
+    criterion_applies,
+    load_rubric,
+    rubric_sha256,
+    score_judgment,
+)
 
 JUDGE = "judge-x"
 OUTPUT_FILES = (
@@ -44,6 +51,17 @@ OUTPUT_FILES = (
 
 def _criteria(rubric) -> list[str]:
     return [c.id for section in rubric.values() for c in section.criteria]
+
+
+def _applicable(rubric) -> list[str]:
+    """Criteria the judge is asked about: gating tested against no tags, as the
+    plans pass none (a gated criterion is rubric content, not a code change)."""
+    return [
+        c.id
+        for section in rubric.values()
+        for c in section.criteria
+        if criterion_applies(c.gating, set())
+    ]
 
 
 def _judge_and_write(run_dir: Path, llm, *, judge_model: str = JUDGE, workers=2):
@@ -200,8 +218,8 @@ def test_every_pair_gets_one_pair_plan_with_its_passage_question_and_answer(
         "count_mismatch"
     ] * 2
     job = pair_jobs[1]
-    # One call per pair-rubric criterion (call_per: question in the drafts).
-    assert len(job.plan.calls) == len(_criteria(inputs.pair_rubric))
+    # One call per applicable pair-rubric criterion (call_per: question).
+    assert len(job.plan.calls) == len(_applicable(inputs.pair_rubric))
     assert job.plan.item.text == "Question: Q2 {x}?\nAnswer: A2 é"
     assert job.plan.item.placeholders is None
     for call in job.plan.calls:
@@ -288,6 +306,10 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
     )
     pair_criteria = _criteria(inputs.pair_rubric)
     set_criteria = _criteria(inputs.set_rubric)
+    # Only criteria that apply are sent; gated ones are never asked about.
+    assert set(judge.criteria_called()) == set(
+        _applicable(inputs.pair_rubric) + _applicable(inputs.set_rubric)
+    )
     assert len(result.pair_rows) == 5 and len(result.set_rows) == 2
     for row in result.pair_rows:
         assert list(row) == [
@@ -305,7 +327,7 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
         assert criteria["answer_sources"]["evidence"] == [{"quote": fake_judge.QUOTE}]
         assert criteria["pair_skill_scope"]["evidence"] == [{"target_skill": "literal"}]
         assert row["failed_sections"] == []
-        assert len(row["call_shas"]) == len(pair_criteria)
+        assert len(row["call_shas"]) == len(_applicable(inputs.pair_rubric))
         # The stored score is rubric_judge's score of the stored judgment.
         assert row["final_score"] == score_judgment(row)["final_score"]
         assert row["final_score"] is not None
@@ -401,13 +423,19 @@ def test_editing_one_criterion_question_rejudges_only_that_criterion(
         for _, e in read_jsonl(store_path)
     }
 
+    # The last criterion the judge is asked about, whatever its name.
+    edited_id = _applicable(load_judging_inputs(run_dir).pair_rubric)[-1]
+
     def reword(sections):
-        # The last criterion of the rubric's last section, whatever its names.
-        criterion = list(sections.values())[-1]["criteria"][-1]
+        (criterion,) = [
+            c
+            for section in sections.values()
+            for c in section["criteria"]
+            if c["id"] == edited_id
+        ]
         criterion["question"] += " Answer for a child who is just learning English."
 
     use_rubrics(pair=reword)
-    edited_id = _criteria(load_judging_inputs(run_dir).pair_rubric)[-1]
     judge = fake_judge()
     _, result, _ = _judge_and_write(run_dir, judge)
 
@@ -448,7 +476,7 @@ def test_a_failed_call_leaves_na_rows_is_not_saved_and_is_retried_next_run(
     assert counts["set_judgments_with_failed_sections"] == 2
     assert (counts["mean_set_score"], counts["sets_scored"]) == (None, 0)
     assert counts["pair_judgments_with_failed_sections"] == 0
-    # AC-027: a judge failure leaves the benchmark item unscored, never a low score.
+    # AC-029: a judge failure leaves the benchmark item unscored, never a low score.
     assert counts["benchmark_item_scores"] == {"en-1": None, "sw-1": None}
     assert counts["benchmark_items_scored"] == 0
     assert counts["benchmark_items_unscored_by_reason"] == {"failed": 2}
@@ -518,12 +546,24 @@ def test_a_weight_only_rubric_edit_makes_no_calls_and_rescores(
     judging_run, fake_judge, use_rubrics
 ) -> None:
     run_dir = judging_run()
-    use_rubrics()
+
+    def add_probe(sections):
+        # An ungated positive criterion the stand-in judge answers "No", so its
+        # weight moves every pair score whatever the drafts hold.
+        list(sections.values())[-1]["criteria"].append(
+            {
+                "id": "weight_probe",
+                "question": "Is the question short?",
+                "criterion_type": "positive",
+                "allows_na": False,
+            }
+        )
+
+    use_rubrics(pair=add_probe)
     _, first, first_summary = _judge_and_write(run_dir, fake_judge())
 
     def reweight(sections):
-        # The last pair criterion is answered "No" by the stand-in judge, so a
-        # heavier weight must lower every pair score.
+        add_probe(sections)
         list(sections.values())[-1]["criteria"][-1]["weight"] = 3.0
 
     use_rubrics(pair=reweight)
@@ -541,7 +581,7 @@ def test_a_weight_only_rubric_edit_makes_no_calls_and_rescores(
     assert [r["final_score"] for r in second.set_rows] == [
         r["final_score"] for r in first.set_rows
     ]
-    # AC-027: benchmark item scores follow the rescored pairs, still with no call.
+    # AC-029: benchmark item scores follow the rescored pairs, still with no call.
     before = first_summary["models"]["m-a"]["benchmark_item_scores"]
     after = second_summary["models"]["m-a"]["benchmark_item_scores"]
     assert list(after) == list(before) == ["en-1", "sw-1"]
@@ -705,3 +745,78 @@ def test_an_item_both_not_judged_and_failed_is_counted_once_as_not_judged() -> N
     assert summary["benchmark_item_scores"] == {"b-1": None}
     assert summary["benchmark_items_scored"] == 0
     assert summary["benchmark_items_unscored_by_reason"] == {"not_judged": 1}
+
+
+def _model_m_responses(*responses: tuple[str, object]):
+    """Status, pair and set rows for model ``m``, one response per ``(kind, arg)``.
+
+    ``("scored", x)``: one pair and the set both score ``x``, so the item scores
+    ``x``. ``("zero", parse_status)``: no pairs extracted. ``("failed", None)``: the
+    set judgment has a failed section. ``("not_judged", None)``: its pair was never
+    judged. Items are ``b-1``, ``b-2``, ... in order.
+    """
+    statuses, pair_rows, set_rows = [], [], []
+    for n, (kind, arg) in enumerate(responses, start=1):
+        item = f"b-{n}"
+        if kind == "zero":
+            statuses.append({**_status(item, 3, 0), "parse_status": arg})
+            continue
+        statuses.append(_status(item, 1, 1))
+        if kind == "scored":
+            pair_rows.append(_judged(item, arg))
+            set_rows.append(_judged(item, arg))
+        elif kind == "failed":
+            pair_rows.append(_judged(item, 50))
+            set_rows.append(_judged(item, None, failed=("S",)))
+    return statuses, pair_rows, set_rows
+
+
+@pytest.mark.parametrize(
+    ("responses", "item_scores", "benchmark_score", "scored", "unscored"),
+    [
+        # The spec's worked example: 63.0, 0.0, null (failed) and 81.0 give 48.0.
+        # The no_pairs item is a real 0.0 and counts in the mean.
+        pytest.param(
+            [("scored", 63), ("zero", "no_pairs"), ("failed", None), ("scored", 81)],
+            {"b-1": 63.0, "b-2": 0.0, "b-3": None, "b-4": 81.0},
+            48.0,
+            3,
+            {"failed": 1},
+            id="spec-example-48",
+        ),
+        # Nothing scored: null, never 0, so it cannot read as scoring 0 everywhere.
+        pytest.param(
+            [("zero", "call_error"), ("not_judged", None)],
+            {"b-1": None, "b-2": None},
+            None,
+            0,
+            {"call_error": 1, "not_judged": 1},
+            id="all-unscored-is-null",
+        ),
+        # Every response produced no usable pairs: the model's loss, scored 0.0.
+        pytest.param(
+            [("zero", "parse_failed"), ("zero", "no_pairs")],
+            {"b-1": 0.0, "b-2": 0.0},
+            0.0,
+            2,
+            {},
+            id="all-zero-pair-is-zero",
+        ),
+    ],
+)
+def test_a_benchmark_score_is_the_mean_of_scored_items_or_null_when_none(
+    responses, item_scores, benchmark_score, scored, unscored
+) -> None:
+    statuses, pair_rows, set_rows = _model_m_responses(*responses)
+
+    summary = _model_m_summary(statuses, pair_rows, set_rows)
+
+    # AC-029 / AC-030: item scores, the benchmark score and its coverage counts.
+    assert summary["benchmark_item_scores"] == item_scores
+    if benchmark_score is None:
+        assert summary["benchmark_score"] is None
+    else:
+        assert summary["benchmark_score"] == benchmark_score
+    assert summary["benchmark_items_scored"] == scored
+    assert summary["benchmark_items_unscored_by_reason"] == unscored
+    assert scored + sum(unscored.values()) == len(statuses)

@@ -91,8 +91,7 @@ QuestionAnswerPairRubric:
       - where: {field: rating, in: fail}
         less_than: 1   # 1 pt: no Fail
       - less_than: 1   # 1 pt: no problems at all (Pass)
-
-  - id: pair_lang_load_g1   # I3: language load of the spoken question TODO: grade should be parametrized?
+  - id: pair_lang_load   # I3: language load of the spoken question TODO: grade should be parametrized?
     question: |
       Can a child at this grade learning English as an additional language, understand the
       question when they hear it? Consider words, sentence length, and how much to hold in memory.
@@ -101,6 +100,5 @@ QuestionAnswerPairRubric:
         - one hard word, or a long sentence that simpler wording would avoid
         - several hard words, or a structure the child is unlikely to follow by ear
     criterion_type: positive
-    gating: grade1
     allows_na: false
     evidence: true

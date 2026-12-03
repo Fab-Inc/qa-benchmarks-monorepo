@@ -426,9 +426,9 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
     assert judge_llm["setups"][0][0] == JUDGE
     assert {row["judge_model"] for row in pair_rows + set_rows} == {JUDGE}
     assert summary["judge_model"] == JUDGE
-    # AC-026: counts and means per generation model; nothing combined or ranked.
-    # The exact dicts below also prove no key holds an aggregate of a model's
-    # benchmark item scores.
+    # AC-028: counts and means per generation model, keyed by name, no ranking.
+    # The exact dicts below also prove benchmark_score is the only aggregate of
+    # a model's benchmark item scores.
     assert list(summary) == [
         "run_id", "judge_model", "rubrics", "items_file", "passage_missing", "models",
     ]  # fmt: skip
@@ -444,7 +444,7 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
     }
 
     def item_score(item_id: str) -> float:
-        # AC-027: 0.5 x (sum of pair scores / larger of requested and extracted)
+        # AC-029: 0.5 x (sum of pair scores / larger of requested and extracted)
         # + 0.5 x set score. sw-1 extracted 2 of 3 requested, so its missing pair
         # counts as 0 (divisor 3, not 2).
         def scores(rows: list[dict]) -> list[float]:
@@ -460,6 +460,7 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
         3,
         2,
     )
+    m_a_items = {"en-1": item_score("en-1"), "sw-1": item_score("sw-1")}
     assert summary["models"]["m-a"] == {
         "pairs_judged": 5,
         "sets_judged": 2,
@@ -471,16 +472,23 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
         "pairs_scored": 5,
         "mean_set_score": sum(set_scores) / 2,
         "sets_scored": 2,
-        "benchmark_item_scores": {
-            "en-1": item_score("en-1"),
-            "sw-1": item_score("sw-1"),
-        },
+        "benchmark_item_scores": m_a_items,
+        # AC-030: the mean of the scored items, in benchmark_item_id order.
+        "benchmark_score": (m_a_items["en-1"] + m_a_items["sw-1"]) / 2,
         "benchmark_items_scored": 2,
         "benchmark_items_unscored_by_reason": {},
     }
+    # The benchmark keys close each model's summary, in the spec's order.
+    for counts in summary["models"].values():
+        assert list(counts)[-4:] == [
+            "benchmark_item_scores", "benchmark_score",
+            "benchmark_items_scored", "benchmark_items_unscored_by_reason",
+        ]  # fmt: skip
     # AC-009: zero-pair responses are counted by status, never judged.
-    # AC-027: they are unscored as no_pairs; gone-1's passage is missing, so its
+    # AC-029: parse_failed en-1 is the model's loss and scores 0.0; call_error
+    # sw-1 is unscored under its own reason; gone-1's passage is missing, so its
     # pairs were never judged and it is unscored as not_judged.
+    # AC-030: the 0.0 item counts in the mean, so m-b scores 0.0, not null.
     assert summary["models"]["m-b"] == {
         "pairs_judged": 0,
         "sets_judged": 0,
@@ -492,10 +500,17 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
         "pairs_scored": 0,
         "mean_set_score": None,
         "sets_scored": 0,
-        "benchmark_item_scores": {"en-1": None, "gone-1": None, "sw-1": None},
-        "benchmark_items_scored": 0,
-        "benchmark_items_unscored_by_reason": {"no_pairs": 2, "not_judged": 1},
+        "benchmark_item_scores": {"en-1": 0.0, "gone-1": None, "sw-1": None},
+        "benchmark_score": 0.0,
+        "benchmark_items_scored": 1,
+        "benchmark_items_unscored_by_reason": {"call_error": 1, "not_judged": 1},
     }
+    # AC-030: scored plus unscored covers every status row of each model.
+    statuses = list(map(json.loads, (run_dir / "response_status.jsonl").open()))
+    for model, counts in summary["models"].items():
+        assert counts["benchmark_items_scored"] + sum(
+            counts["benchmark_items_unscored_by_reason"].values()
+        ) == sum(1 for row in statuses if row["model"] == model)
     assert not [row for row in pair_rows + set_rows if row["model"] == "m-b"]
     assert "Run: jrun, judge model: judge-x" in result.output
     assert "0 reused" in result.output and "0 failed" in result.output
@@ -503,14 +518,21 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
     assert "  m-a: 5 pair(s) judged (0 with failed sections)" in result.output
     assert "m-b: 0 pair(s) judged" in result.output
     assert "not judged: call_error=1, parse_failed=1" in result.output
-    # AC-026/AC-027: the console counts scored and unscored items, never an
-    # aggregate of their scores.
-    m_a_line = next(line for line in result.output.splitlines() if "m-a:" in line)
-    assert m_a_line.endswith("; 2 benchmark item(s) scored, 0 unscored")
-    assert (
-        "; 0 benchmark item(s) scored, 3 unscored (no_pairs=2, not_judged=1); "
+    # AC-028/AC-030: each model's line gives its benchmark score and the items
+    # it covers and leaves out, models in name order.
+    lines = result.output.splitlines()
+    m_a_line = next(line for line in lines if "m-a:" in line)
+    m_b_line = next(line for line in lines if "m-b:" in line)
+    assert lines.index(m_a_line) < lines.index(m_b_line)
+    m_a_score = summary["models"]["m-a"]["benchmark_score"]
+    assert m_a_line.endswith(
+        f"; benchmark score {m_a_score:.1f} over 2 benchmark item(s) scored, 0 unscored"
+    )
+    assert m_b_line.endswith(
+        "; benchmark score 0.0 over 1 benchmark item(s) scored, "
+        "2 unscored (call_error=1, not_judged=1); "
         "not judged: call_error=1, parse_failed=1"
-    ) in result.output
+    )
     assert "WARNING: passages not verified" not in result.output
 
 
