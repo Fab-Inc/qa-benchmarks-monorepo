@@ -17,13 +17,17 @@ PAIR_JUDGMENTS_FILENAME = "pair_judgments.jsonl"
 SET_JUDGMENTS_FILENAME = "set_judgments.jsonl"
 JUDGE_SUMMARY_FILENAME = "judge_summary.json"
 
-# Why a benchmark item has no score, checked in this order (first match wins).
-UNSCORED_NO_PAIRS = "no_pairs"
+# Why a benchmark item has no score. `_benchmark_item_scores` checks them in the
+# order of its rules; a response whose generation call failed has nothing to judge.
+UNSCORED_CALL_ERROR = "call_error"
 UNSCORED_NOT_JUDGED = "not_judged"
 UNSCORED_FAILED = "failed"
 
+# The response_status.jsonl parse_status written when the generation call failed.
+CALL_ERROR_STATUS = "call_error"
+
 # Weights for aggregated pair scores and set score.
-# NOTE: we might end up with another aggregation logic than weighted average.s
+# NOTE: we might end up with another aggregation logic than weighted average.
 PAIR_SCORE_WEIGHT = 0.5
 SET_SCORE_WEIGHT = 0.5
 
@@ -75,14 +79,21 @@ def _benchmark_item_scores(
     so requested pairs that were never extracted count as 0 and the score stays
     within 0-100.
 
-    An item gets N/A score (``None``), counted under the first reason that applies:
-    no pairs extracted; not every pair (or the set) judged, which covers a missing
-    passage; or any judgment with failed sections or no score, so a judge failure
-    never reads as a low score.
+    The first rule that applies decides the item:
 
-    Assumes one status row per ``(model, benchmark_item_id)``, which
-    ``load_judging_inputs`` enforces. Returns ``(scores by item id, unscored
-    counts by reason)``.
+    1. no pairs extracted because the generation call failed: unscored
+       (``call_error``), since there is no answer to judge;
+    2. no pairs extracted for any other reason (``parse_failed``, ``no_pairs``):
+       ``0.0``, the model's loss, just as a missing pair counts as 0;
+    3. not every pair (or the set) judged, which covers a missing passage:
+       unscored (``not_judged``);
+    4. any judgment with failed sections or no score: unscored (``failed``), so a
+       judge failure never reads as a low score;
+    5. otherwise the formula above.
+
+    Unscored items are ``None`` and counted under their reason. Assumes one status
+    row per ``(model, benchmark_item_id)``, which ``load_judging_inputs`` enforces.
+    Returns ``(scores by item id, sorted by id; unscored counts by reason)``.
     """
     pairs_by_item: dict[str, list[dict[str, Any]]] = {}
     for row in pair_rows:
@@ -97,9 +108,15 @@ def _benchmark_item_scores(
         pairs = pairs_by_item.get(item_id, [])
         set_row = set_by_item.get(item_id)
 
+        # Rules 1 and 2 use the same extracted == 0 test that keeps a response
+        # away from the judge, so every zero-pair response meets exactly one.
+        if extracted == 0 and status["parse_status"] != CALL_ERROR_STATUS:
+            scores[item_id] = 0.0
+            continue
+
         reason = None
         if extracted == 0:
-            reason = UNSCORED_NO_PAIRS
+            reason = UNSCORED_CALL_ERROR
         elif len(pairs) != extracted or set_row is None:
             reason = UNSCORED_NOT_JUDGED
         elif not all(_is_scored(row) for row in [*pairs, set_row]):
@@ -116,6 +133,19 @@ def _benchmark_item_scores(
             scores[item_id] = None
             unscored[reason] += 1
     return dict(sorted(scores.items())), unscored
+
+
+def _benchmark_score(item_scores: dict[str, float | None]) -> float | None:
+    """Mean of the scored benchmark items, ``0.0`` scores included.
+
+    Unscored items are left out rather than counted as 0: a judge failure, missing
+    passage or failed generation call says nothing about the model's questions.
+    None when no item is scored, since 0 would read as scoring 0 on every item.
+    Sums in the order of ``item_scores`` (sorted by id) without rounding, so a
+    rerun writes the same bytes.
+    """
+    scored = [score for score in item_scores.values() if score is not None]
+    return sum(scored) / len(scored) if scored else None
 
 
 def _model_summary(
@@ -142,10 +172,6 @@ def _model_summary(
         pair_rows=pair_rows,
         set_rows=set_rows,
     )
-    item_scored = sum(1 for score in item_scores.values() if score is not None)
-    benchmark_score = sum(
-        score for score in item_scores.values() if score is not None
-    ) / max(1, item_scored)
 
     return {
         "pairs_judged": len(pair_rows),
@@ -165,10 +191,14 @@ def _model_summary(
         "pairs_scored": pairs_scored,
         "mean_set_score": mean_set,
         "sets_scored": sets_scored,
-        # Per item only: no mean, sum or other aggregate of these (AC-026).
+        # benchmark_score is the only per-model aggregate of the item scores; the
+        # two counts beside it show how many items it covers and why the rest
+        # were left out.
         "benchmark_item_scores": item_scores,
-        "benchmark_items_scored": item_scored,
-        "benchmark_score": benchmark_score,
+        "benchmark_score": _benchmark_score(item_scores),
+        "benchmark_items_scored": sum(
+            1 for score in item_scores.values() if score is not None
+        ),
         "benchmark_items_unscored_by_reason": dict(sorted(unscored.items())),
     }
 
@@ -177,8 +207,8 @@ def build_judge_summary(result: JudgingResult, inputs: JudgingInputs) -> dict[st
     """The ``judge_summary.json`` content: provenance, then per-model results.
 
     Models come from both the status rows and the pairs, so a model whose
-    responses all had zero pairs still appears. Benchmark item scores are per
-    item; there is no per-model combined or ranked score.
+    responses all had zero pairs still appears. Models are keyed in name order and
+    nothing ranks them.
     """
     run_ids = [row["run_id"] for row in inputs.statuses + inputs.pairs]
     models = sorted({str(row["model"]) for row in inputs.statuses + inputs.pairs})
@@ -200,8 +230,8 @@ def write_judging_outputs(
     """Write every judging file for ``result`` and return the summary.
 
     Order of saving:
-    1. question-answer pair rows
-    2. set rows
+    1. question-answer pair judgements
+    2. set judgments
     3. the compacted judge call records (call store)
     4. the judge run summary
     """

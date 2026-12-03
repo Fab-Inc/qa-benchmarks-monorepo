@@ -391,10 +391,12 @@ def _format_mean(mean: float | None, count: int) -> str:
 
 
 def _format_item_counts(counts: dict[str, Any]) -> str:
-    """Benchmark items scored and unscored; never an aggregate of their scores."""
+    """Benchmark score, then the benchmark items it covers and those left out."""
     unscored = counts["benchmark_items_unscored_by_reason"]
     reasons = ", ".join(f"{k}={v}" for k, v in unscored.items())
+    score = counts["benchmark_score"]
     return (
+        f"benchmark score {'n/a' if score is None else f'{score:.1f}'} over "
         f"{counts['benchmark_items_scored']} benchmark item(s) scored, "
         f"{sum(unscored.values())} unscored" + (f" ({reasons})" if reasons else "")
     )
