@@ -23,8 +23,8 @@ members = [
     "linguistic-knowledge-benchmark",
     "phonics-benchmark",
     "primerpro",
-    "rubric-judge",
     "reading-comprehension-question-generation",
+    "rubric-judge",
 ]
 
 [[package]]
@@ -2465,6 +2465,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
+    { name = "rubric-judge" },
     { name = "typer" },
 ]
 
@@ -2478,6 +2479,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.13.4" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "pyyaml", specifier = ">=6.0" },
+    { name = "rubric-judge", editable = "packages/rubric_judge" },
     { name = "typer", specifier = ">=0.12.0" },
 ]
 

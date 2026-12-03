@@ -1,6 +1,7 @@
 """Command-line interface for the reading comprehension question generation (rcqg)."""
 
 from pathlib import Path
+from typing import Any
 
 import typer
 from phonics_benchmark.cmd import (
@@ -19,9 +20,25 @@ from phonics_benchmark.config import (
     apply_execution_overrides,
     build_run_config,
 )
-from phonics_benchmark.runner import download_default_custom_models
+from phonics_benchmark.llm import call_llm
+from phonics_benchmark.runner import (
+    _load_environment,
+    _register_custom_models,
+    download_default_custom_models,
+    validate_registered_models,
+)
 
 from reading_comprehension_question_generation.items import load_items
+from reading_comprehension_question_generation.judging import (
+    JUDGE_SUMMARY_FILENAME,
+    PAIR_JUDGMENTS_FILENAME,
+    SET_JUDGMENTS_FILENAME,
+    STORE_FILENAME,
+    JudgeLLM,
+    judge_run,
+    load_judging_inputs,
+    write_judging_outputs,
+)
 from reading_comprehension_question_generation.pairs import (
     PAIRS_FILENAME,
     RESPONSE_STATUS_FILENAME,
@@ -253,6 +270,18 @@ def run_generation_cmd(
         raise typer.Exit(1)
 
 
+def _resolve_run_dir(
+    run_id: str | None, output_dir: Path, run_dir: Path | None
+) -> Path:
+    """The run folder: --run-dir, else --output-dir/--run-id; exit 1 with neither."""
+    if run_dir is not None:
+        return run_dir
+    if run_id is None:
+        typer.echo("ERROR: give --run-dir, or --run-id with --output-dir.", err=True)
+        raise typer.Exit(1)
+    return output_dir / run_id
+
+
 def extract_pairs_cmd(
     run_id: str | None = typer.Option(
         None,
@@ -284,13 +313,7 @@ def extract_pairs_cmd(
     ),
 ) -> None:
     """Extract Q&A pairs from a run's raw responses and report parse problems."""
-    if run_dir is None:
-        if run_id is None:
-            typer.echo(
-                "ERROR: give --run-dir, or --run-id with --output-dir.", err=True
-            )
-            raise typer.Exit(1)
-        run_dir = output_dir / run_id
+    run_dir = _resolve_run_dir(run_id, output_dir, run_dir)
 
     try:
         summary = extract_run(run_dir, items_path)
@@ -322,8 +345,186 @@ def extract_pairs_cmd(
     )
 
 
+def build_judge_llm(
+    judge_model: str,
+    *,
+    env_path: Path | None,
+    custom_models_path: Path | None,
+    skip_models_download: bool,
+) -> JudgeLLM:
+    """Set up fdllm for ``judge_model`` and return the judge ``llm`` adapter.
+
+    The only place the judging step touches fdllm, so tests replace this one
+    function. Mirrors run-generation's setup: refresh the shared custom models file
+    (unless skipped), load the .env, register custom models, then check the judge
+    model is registered (``ConfigError`` if not).
+    """
+    if not skip_models_download:
+        download_default_custom_models()
+    _load_environment(env_path)
+    _register_custom_models(custom_models_path)
+    validate_registered_models([judge_model])
+
+    def llm(
+        prompt: str,
+        *,
+        model: str,
+        max_tokens: int,
+        response_schema: type,
+        system_prompt: str | None = None,
+    ) -> dict:
+        # Judge calls are recorded in judge_calls.jsonl, so phonics logging is off.
+        return call_llm(
+            prompt,
+            model,
+            system_prompt=system_prompt,
+            max_tokens=max_tokens,
+            should_log=False,
+            response_schema=response_schema,
+        )
+
+    return llm
+
+
+def _format_mean(mean: float | None, count: int) -> str:
+    return "n/a" if mean is None else f"{mean:.1f} (n={count})"
+
+
+def _format_item_counts(counts: dict[str, Any]) -> str:
+    """Benchmark score, then the benchmark items it covers and those left out."""
+    unscored = counts["benchmark_items_unscored_by_reason"]
+    reasons = ", ".join(f"{k}={v}" for k, v in unscored.items())
+    score = counts["benchmark_score"]
+    return (
+        f"benchmark score {'n/a' if score is None else f'{score:.1f}'} over "
+        f"{counts['benchmark_items_scored']} benchmark item(s) scored, "
+        f"{sum(unscored.values())} unscored" + (f" ({reasons})" if reasons else "")
+    )
+
+
+def judge_pairs_cmd(
+    run_id: str | None = typer.Option(
+        None,
+        "--run-id",
+        help="Run identifier: the run folder under --output-dir.",
+    ),
+    output_dir: Path = typer.Option(
+        Path("results"),
+        "--output-dir",
+        help="Directory that holds the run folder (used with --run-id).",
+    ),
+    run_dir: Path | None = typer.Option(
+        None,
+        "--run-dir",
+        exists=True,
+        file_okay=False,
+        help="Path to the run folder itself, instead of --run-id and --output-dir.",
+    ),
+    judge_model: str = typer.Option(
+        ...,
+        "--judge-model",
+        help="FDLLM model name of the judge. Each judge model gets its own folder.",
+    ),
+    # Not checked by Typer, so a missing or unreadable file exits 1 like any other
+    # unreadable input, through the items loader's error.
+    items_path: Path | None = typer.Option(
+        None,
+        "--items-path",
+        help=(
+            "Items file with the passages. Defaults to the path recorded in the "
+            "run's config.json."
+        ),
+    ),
+    env_path: Path | None = typer.Option(
+        None,
+        "--env-path",
+        exists=True,
+        dir_okay=False,
+        readable=True,
+        help="Path to a .env file with provider API keys.",
+    ),
+    custom_models_path: Path | None = typer.Option(
+        None,
+        "--custom-models-path",
+        exists=True,
+        dir_okay=False,
+        readable=True,
+        help="Path to the FDLLM custom models YAML file.",
+    ),
+    skip_models_download: bool = typer.Option(
+        False,
+        "--skip-models-download",
+        help="Do not refresh the shared repo-root custom_models.yaml before judging.",
+    ),
+    workers: int = typer.Option(
+        4,
+        "--workers",
+        min=1,
+        help="Number of judgments in flight at once.",
+    ),
+) -> None:
+    """Judge a run's extracted pairs with the pair and set rubrics."""
+    run_dir = _resolve_run_dir(run_id, output_dir, run_dir)
+
+    try:
+        # Inputs and the items hash first, so a bad run stops before model setup.
+        inputs = load_judging_inputs(run_dir, items_path)
+        llm = build_judge_llm(
+            judge_model,
+            env_path=env_path,
+            custom_models_path=custom_models_path,
+            skip_models_download=skip_models_download,
+        )
+        result = judge_run(
+            run_dir, inputs, judge_model=judge_model, llm=llm, workers=workers
+        )
+        summary = write_judging_outputs(result, inputs)
+    except (*EXPECTED_CLI_ERRORS, OSError) as e:
+        typer.echo(f"ERROR: {e}", err=True)
+        raise typer.Exit(1) from e
+
+    typer.echo(f"Run: {summary['run_id']}, judge model: {judge_model}")
+    typer.echo(
+        f"Judge calls: {result.calls_reused} reused, {result.calls_made} made, "
+        f"{result.calls_failed} failed; {result.store.ignored} saved line(s) "
+        "ignored (unreadable or another judge model)"
+    )
+    if not summary["items_file"]["passages_verified"]:
+        typer.echo(
+            "WARNING: passages not verified: the run's config.json records no "
+            "items_sha256."
+        )
+    if summary["passage_missing"]:
+        typer.echo(
+            "WARNING: no passage in the items file for "
+            + ", ".join(summary["passage_missing"])
+            + "; their pairs were not judged."
+        )
+    for model, counts in summary["models"].items():
+        not_judged = ", ".join(
+            f"{k}={v}" for k, v in counts["not_judged_by_status"].items()
+        )
+        typer.echo(
+            f"  {model}: {counts['pairs_judged']} pair(s) judged "
+            f"({counts['pair_judgments_with_failed_sections']} with failed "
+            f"sections), mean pair score "
+            f"{_format_mean(counts['mean_pair_score'], counts['pairs_scored'])}; "
+            f"{counts['sets_judged']} set(s) judged "
+            f"({counts['set_judgments_with_failed_sections']} with failed "
+            f"sections), mean set score "
+            f"{_format_mean(counts['mean_set_score'], counts['sets_scored'])}; "
+            f"{_format_item_counts(counts)}"
+            + (f"; not judged: {not_judged}" if not_judged else "")
+        )
+    typer.echo(
+        f"Wrote {PAIR_JUDGMENTS_FILENAME}, {SET_JUDGMENTS_FILENAME}, "
+        f"{STORE_FILENAME} and {JUDGE_SUMMARY_FILENAME} in {result.out_dir}"
+    )
+
+
 app.command("run-generation")(run_generation_cmd)
 app.command("extract-pairs")(extract_pairs_cmd)
+app.command("judge-pairs")(judge_pairs_cmd)
 
 # The GCS sync commands are task-agnostic; reuse the phonics ones unchanged.
 app.command("upload-results")(upload_results_cmd)

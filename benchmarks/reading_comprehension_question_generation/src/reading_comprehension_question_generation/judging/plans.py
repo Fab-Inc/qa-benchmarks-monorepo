@@ -1,0 +1,134 @@
+"""Turn a run's pairs into judge plans: one per pair and one per response (set)."""
+
+from collections import defaultdict
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+from rubric_judge import JudgeItem, JudgePlan, plan_judgment
+
+from reading_comprehension_question_generation.judging.errors import JudgingError
+from reading_comprehension_question_generation.judging.inputs import JudgingInputs
+from reading_comprehension_question_generation.pairs import PAIRS_FILENAME
+
+# For judge instructions. Changing any of these changes every call's fingerprint,
+# so every pair and set is judged again.
+CONTEXT_HEADER = "PASSAGE (the text the questions are about):"
+PAIR_SUBJECT = (
+    "a reading comprehension question and its answer key, "
+    "written about the passage above"
+)
+SET_SUBJECT = (
+    "a whole set of reading comprehension questions and their answer keys, "
+    "written about the passage above"
+)
+
+
+class JudgeKind(StrEnum):
+    """What a job judges: one question-answer pair, or a response's whole set of
+    pairs."""
+
+    PAIR = "pair"
+    SET = "set"
+
+
+@dataclass(frozen=True)
+class JudgeJob:
+    """One judgment to make: a plan plus the identity its rows and stored calls use."""
+
+    kind: JudgeKind
+    model: str
+    benchmark_item_id: str
+    pair_index: int | None  # None for a set
+    pairs: list[dict[str, Any]]  # the one pair, or the whole set in pair_index order
+    plan: JudgePlan
+
+
+def _context_text(passage: str) -> str:
+    """The judge's context: the header, then the passage exactly as stored."""
+    return f"{CONTEXT_HEADER}\n{passage}"
+
+
+def _pair_text(pair: dict[str, Any]) -> str:
+    """The text judged for one pair."""
+    return f"Question: {pair['question']}\nAnswer: {pair['answer']}"
+
+
+def _set_text(pairs: list[dict[str, Any]]) -> str:
+    """The text judged for a set: one block per pair, numbered by ``pair_index``.
+
+    Numbering by ``pair_index`` to keep the numbers the same as in ``pairs.jsonl``.
+    """
+    return "\n\n".join(
+        f"Question {pair['pair_index']}: {pair['question']}\nAnswer: {pair['answer']}"
+        for pair in pairs
+    )
+
+
+def build_judge_jobs(
+    inputs: JudgingInputs,
+) -> tuple[list[JudgeJob], list[dict[str, Any]]]:
+    """Plan judge scoring so we have
+      - one pair judgment per question-answer pair
+      - one set judgment per response (set of question-answer pairs sharing ``model``
+        and ``benchmark_item_id``)
+
+    Returns a tuple of:
+      - the planned judge jobs, sorted by model, item id, then the response's pairs
+        in ``pair_index`` order -> re-runs of judgments will have the same order
+      - the list of question-answer pairs whose passage is missing
+
+    ``placeholders`` stays None so braces in a passage or answer reach the judge
+    verbatim; tags, system prompt and max_tokens stay at rubric_judge's defaults.
+    """
+    # Group pairs by (model, benchmark_item_id) to plan judgments per response.
+    responses: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for pair in inputs.pairs:
+        responses[(pair["model"], pair["benchmark_item_id"])].append(pair)
+
+    jobs: list[JudgeJob] = []
+    passage_missing: list[dict[str, Any]] = []
+
+    for (model, item_id), qa_pairs in sorted(
+        responses.items(), key=lambda entry: (str(entry[0][0]), str(entry[0][1]))
+    ):  # sorted by model, then item_id
+        qa_pairs = sorted(qa_pairs, key=lambda pair: pair["pair_index"])
+        indexes = [pair["pair_index"] for pair in qa_pairs]
+
+        # check for pair index duplicates
+        if len(set(indexes)) != len(indexes):
+            raise JudgingError(
+                f"{PAIRS_FILENAME}: model {model!r}, item {item_id!r} repeats a "
+                f"pair_index: {indexes}"
+            )
+
+        # check if the passage for this benchmark item exists
+        passage = inputs.passages.get(item_id)
+        if passage is None:
+            passage_missing.extend(qa_pairs)
+            continue
+
+        # build context for the passage
+        context = _context_text(passage)
+        for pair in qa_pairs:
+            # per-pair judgment
+            plan = plan_judgment(
+                JudgeItem(text=_pair_text(pair), context=context),
+                rubric=inputs.pair_rubric,
+                subject=PAIR_SUBJECT,
+            )
+            jobs.append(
+                JudgeJob(
+                    JudgeKind.PAIR, model, item_id, pair["pair_index"], [pair], plan
+                )
+            )
+
+        # per-set judgment
+        set_plan = plan_judgment(
+            JudgeItem(text=_set_text(qa_pairs), context=context),
+            rubric=inputs.set_rubric,
+            subject=SET_SUBJECT,
+        )
+        jobs.append(JudgeJob(JudgeKind.SET, model, item_id, None, qa_pairs, set_plan))
+
+    return jobs, passage_missing

@@ -52,6 +52,13 @@ flowchart LR
    uv run rcqg extract-pairs --run-id my-run --output-dir outputs
    ```
 
+1. **Judge** the Q&A pairs:
+
+   ```bash
+   uv run rcqg judge-pairs --run-id my-run --output-dir outputs \
+       --judge-model <judge-model> --env-path ../../.env
+   ```
+
 `rcqg` is a short name for `reading-comprehension-question-generation`; both work.
 
 ## Data
@@ -170,3 +177,44 @@ uv run rcqg extract-pairs --run-id smoke --output-dir outputs
 
 A good result is `ok=1` and `3 pair(s)` for the model in the last command's output; open
 `outputs/smoke/pairs.jsonl` to read the pairs.
+
+## Judging
+
+`judge-pairs` judges each pair with `reading_comp_pair_rubric.yaml` and each response's
+whole set with `reading_comp_set_rubric.yaml`. Responses with no extracted pairs are not
+sent to the judge. Passages come from the items file recorded in the run's
+`config.json`; use `--items-path` to point elsewhere.
+
+Each judge model writes to its own folder. A rerun reuses any stored call whose judge
+prompt and model are unchanged, so editing a rubric re-judges only what it affects. An
+interrupted run picks up where it stopped.
+
+`judge_summary.json` scores each benchmark item (one response) on a 0–100 scale.
+
+```text
+item score = 0.5 × sum(pair scores) / max(requested, extracted) + 0.5 × set score
+```
+
+> [!NOTE] The 0.5/0.5 weights are placeholders.
+
+- `parse_failed` and `no_pairs` items score 0.
+- `call_error` items, items with no passage, and items with a failed judgment are
+  unscored. They are counted under `benchmark_items_unscored_by_reason`.
+- `benchmark_score` is the mean over scored items for now. It is `null` when no item is
+  scored.
+
+## Results layout after extraction and judging
+
+```text
+outputs/<run-id>/
+├── config.json, log.json
+├── responses/responses_<model>.jsonl          raw output, one row per text
+├── pairs.jsonl                                one row per extracted pair
+├── response_status.jsonl                      one row per response, with parse_status
+├── extraction_summary.json
+└── judgments/<judge-model>/
+    ├── pair_judgments.jsonl
+    ├── set_judgments.jsonl
+    ├── judge_calls.jsonl                      every successful judge call
+    └── judge_summary.json                     per-model scores
+```
