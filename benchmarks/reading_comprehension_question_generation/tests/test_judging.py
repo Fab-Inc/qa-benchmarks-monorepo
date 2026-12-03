@@ -538,7 +538,9 @@ def test_without_a_recorded_items_hash_the_summary_says_passages_not_verified(
     assert items_file["match"] is None
     assert items_file["passages_verified"] is False
     assert items_file["current_sha256"]
-    written = json.loads((result.out_dir / JUDGE_SUMMARY_FILENAME).read_text())
+    written = json.loads(
+        (result.out_dir / JUDGE_SUMMARY_FILENAME).read_text(encoding="utf-8")
+    )
     assert written == summary
 
 

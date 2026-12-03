@@ -420,8 +420,14 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
     assert result.exit_code == 0, result.output
     out = run_dir / "judgments" / JUDGE
     summary = json.loads((out / "judge_summary.json").read_text(encoding="utf-8"))
-    pair_rows = [json.loads(line) for line in (out / "pair_judgments.jsonl").open()]
-    set_rows = [json.loads(line) for line in (out / "set_judgments.jsonl").open()]
+    pair_rows = [
+        json.loads(line)
+        for line in (out / "pair_judgments.jsonl").open(encoding="utf-8")
+    ]
+    set_rows = [
+        json.loads(line)
+        for line in (out / "set_judgments.jsonl").open(encoding="utf-8")
+    ]
     # AC-007: the one judge model named on the command line, everywhere.
     assert judge_llm["setups"][0][0] == JUDGE
     assert {row["judge_model"] for row in pair_rows + set_rows} == {JUDGE}
@@ -439,7 +445,9 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
     set_scores = [row["final_score"] for row in set_rows]
     status = {
         row["benchmark_item_id"]: row
-        for row in map(json.loads, (run_dir / "response_status.jsonl").open())
+        for row in map(
+            json.loads, (run_dir / "response_status.jsonl").open(encoding="utf-8")
+        )
         if row["model"] == "m-a"
     }
 
@@ -506,7 +514,9 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
         "benchmark_items_unscored_by_reason": {"call_error": 1, "not_judged": 1},
     }
     # AC-030: scored plus unscored covers every status row of each model.
-    statuses = list(map(json.loads, (run_dir / "response_status.jsonl").open()))
+    statuses = list(
+        map(json.loads, (run_dir / "response_status.jsonl").open(encoding="utf-8"))
+    )
     for model, counts in summary["models"].items():
         assert counts["benchmark_items_scored"] + sum(
             counts["benchmark_items_unscored_by_reason"].values()
@@ -597,9 +607,9 @@ def test_judge_pairs_stops_before_any_judge_call_when_the_items_file_changed(
 ) -> None:
     run_dir = judging_run()
     items = Path(
-        json.loads((run_dir / "config.json").read_text())["resolved_config"][
-            "items_path"
-        ]
+        json.loads((run_dir / "config.json").read_text(encoding="utf-8"))[
+            "resolved_config"
+        ]["items_path"]
     )
     # A valid items file whose passage was edited after the run.
     edited = items.read_text(encoding="utf-8").replace("Pili aliona", "Pili aliuza")
