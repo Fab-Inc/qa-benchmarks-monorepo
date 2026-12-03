@@ -1,6 +1,6 @@
 # Reading Comprehension Question Generation (RCQG) rubric: item criteria.
 # Draft criteria for testing
-Item:
+QuestionAnswerPairRubric:
   name: Question-answer Pair Criteria (v0.2)
   allows_na: false
   weight: 1.0
@@ -52,8 +52,8 @@ Item:
     allows_na: false
     evidence: true
 
-  # ---- Item criteria (pass/fail). Yes = Pass. ----
-  - id: item_skill_scope   # I1: skill in scope. TODO: parse
+  # ---- Question-Answer Pair criteria ----
+  - id: pair_skill_scope   # I1: skill in scope. TODO: parse
     question: |
       Is the question literal, or inferential from the text? Check the label against the
       sentence or sentences that answer the question: if one sentence answers it, it is
@@ -69,7 +69,7 @@ Item:
     evidence_items:
       target_skill: [literal, inferential-connecting, inferential-gap-filling, out-of-scope]
 
-  - id: item_lang_clarity   # I2: clear, with one intended answer
+  - id: pair_lang_clarity   # I2: clear, with one intended answer
     question: |
       Will a child understand what is being asked, and is there a clear right answer or short
       list of right answers?
@@ -91,7 +91,8 @@ Item:
       - where: {field: rating, in: fail}
         less_than: 1   # 1 pt: no Fail
       - less_than: 1   # 1 pt: no problems at all (Pass)
-  - id: item_lang_load   # I3: language load of the spoken question TODO: grade should be parametrized?
+
+  - id: pair_lang_load   # I3: language load of the spoken question TODO: grade should be parametrized?
     question: |
       Can a child at this grade learning English as an additional language, understand the
       question when they hear it? Consider words, sentence length, and how much to hold in memory.

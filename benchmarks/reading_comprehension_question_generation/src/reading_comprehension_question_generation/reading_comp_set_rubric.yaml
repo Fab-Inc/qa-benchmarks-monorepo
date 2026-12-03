@@ -1,6 +1,6 @@
 # Reading Comprehension Question Generation (RCQG) rubric: set criteria.
 # Draft criteria for testing.
-Set:
+QuestionAnswerSetRubric:
   name: Set criteria
   allows_na: false
   requires_justification: false
