@@ -1,13 +1,13 @@
 """Read and validate a run's judging inputs: run files, items file and rubrics."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
 from phonics_benchmark.config import ConfigError
-from rubric_judge import Section, load_rubric
+from rubric_judge import Section, load_rubric, rubric_sha256
 
 from reading_comprehension_question_generation.items import load_items
 from reading_comprehension_question_generation.judging.errors import JudgingError
@@ -52,6 +52,9 @@ class JudgingInputs:
     items_check: dict[str, Any]
     pair_rubric: dict[str, Section]
     set_rubric: dict[str, Section]
+    # Rubric provenance for the summary, recorded when the rubrics are loaded:
+    # {"pair"|"set": {"file": <file name>, "rubric_sha256": <hash>}}.
+    rubrics: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def _read_rows(path: Path, required_fields: tuple[str, ...]) -> list[dict[str, Any]]:
@@ -135,6 +138,14 @@ def _load_rubric(path: Path) -> dict[str, Section]:
         raise JudgingError(f"Cannot load rubric {path}: {exc}") from exc
 
 
+def _rubric_provenance(path: Path) -> dict[str, str]:
+    """A rubric's file name and content hash, for the summary."""
+    try:
+        return {"file": path.name, "rubric_sha256": rubric_sha256(path)}
+    except OSError as exc:
+        raise JudgingError(f"Cannot load rubric {path}: {exc}") from exc
+
+
 def load_judging_inputs(run_dir: Path, items_path: Path | None = None) -> JudgingInputs:
     """Read and validate everything needed to judge the run in ``run_dir``.
 
@@ -164,4 +175,10 @@ def load_judging_inputs(run_dir: Path, items_path: Path | None = None) -> Judgin
         items_check=items_check,
         pair_rubric=_load_rubric(PAIR_RUBRIC_PATH),
         set_rubric=_load_rubric(SET_RUBRIC_PATH),
+        # Hashed at load time, so a rubric edited during a long run is not
+        # misreported in the summary.
+        rubrics={
+            "pair": _rubric_provenance(PAIR_RUBRIC_PATH),
+            "set": _rubric_provenance(SET_RUBRIC_PATH),
+        },
     )

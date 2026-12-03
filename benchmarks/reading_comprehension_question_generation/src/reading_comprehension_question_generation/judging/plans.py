@@ -2,7 +2,8 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, Literal
+from enum import StrEnum
+from typing import Any
 
 from rubric_judge import JudgeItem, JudgePlan, plan_judgment
 
@@ -23,11 +24,19 @@ SET_SUBJECT = (
 )
 
 
+class JudgeKind(StrEnum):
+    """What a job judges: one question-answer pair, or a response's whole set of
+    pairs."""
+
+    PAIR = "pair"
+    SET = "set"
+
+
 @dataclass(frozen=True)
 class JudgeJob:
     """One judgment to make: a plan plus the identity its rows and stored calls use."""
 
-    kind: Literal["pair", "set"]
+    kind: JudgeKind
     model: str
     benchmark_item_id: str
     pair_index: int | None  # None for a set
@@ -109,7 +118,9 @@ def build_judge_jobs(
                 subject=PAIR_SUBJECT,
             )
             jobs.append(
-                JudgeJob("pair", model, item_id, pair["pair_index"], [pair], plan)
+                JudgeJob(
+                    JudgeKind.PAIR, model, item_id, pair["pair_index"], [pair], plan
+                )
             )
 
         # per-set judgment
@@ -118,6 +129,6 @@ def build_judge_jobs(
             rubric=inputs.set_rubric,
             subject=SET_SUBJECT,
         )
-        jobs.append(JudgeJob("set", model, item_id, None, qa_pairs, set_plan))
+        jobs.append(JudgeJob(JudgeKind.SET, model, item_id, None, qa_pairs, set_plan))
 
     return jobs, passage_missing

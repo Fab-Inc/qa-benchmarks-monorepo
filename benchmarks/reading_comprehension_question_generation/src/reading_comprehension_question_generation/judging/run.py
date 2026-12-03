@@ -14,6 +14,7 @@ from rubric_judge.resume import filter_calls
 from reading_comprehension_question_generation.judging.inputs import JudgingInputs
 from reading_comprehension_question_generation.judging.plans import (
     JudgeJob,
+    JudgeKind,
     build_judge_jobs,
 )
 from reading_comprehension_question_generation.judging.store import (
@@ -69,7 +70,7 @@ class JudgingResult:
     """Everything the writers and the console need after judging a run."""
 
     judge_model: str
-    out_dir: Path  # judgments/<judge-key>/
+    out_dir: Path  # judgments/<judge-model-key>/
     pair_rows: list[dict[str, Any]]
     set_rows: list[dict[str, Any]]
     passage_missing: list[dict[str, Any]]
@@ -88,7 +89,7 @@ def _identity(job: JudgeJob, judge_model: str) -> dict[str, Any]:
         "benchmark_item_id": job.benchmark_item_id,
         "text_id": first["text_id"],
     }
-    if job.kind == "pair":
+    if job.kind == JudgeKind.PAIR:
         return {
             **base,
             "pair_index": job.pair_index,
@@ -172,8 +173,9 @@ def judge_run(
 
     ``inputs`` comes from ``load_judging_inputs`` and is loaded first, so an items
     hash mismatch stops before any model setup. Runs ``workers`` judgments at once.
-    Successful answers are appended to ``judgments/<judge-key>/judge_calls.jsonl``
-    as they arrive, so an interrupted run resumes from them. The store is closed
+    Successful answers are appended to
+    ``judgments/<judge-model-key>/judge_calls.jsonl`` as they arrive, so an
+    interrupted run resumes from them. The store is closed
     but not compacted: the writers compact it once the outputs are written.
     """
     if workers < 1:
@@ -195,8 +197,8 @@ def judge_run(
     return JudgingResult(
         judge_model=judge_model,
         out_dir=out_dir,
-        pair_rows=[j.row for j in judged if j.job.kind == "pair"],
-        set_rows=[j.row for j in judged if j.job.kind == "set"],
+        pair_rows=[j.row for j in judged if j.job.kind == JudgeKind.PAIR],
+        set_rows=[j.row for j in judged if j.job.kind == JudgeKind.SET],
         passage_missing=passage_missing,
         store=store,
         calls_reused=sum(j.calls_reused for j in judged),

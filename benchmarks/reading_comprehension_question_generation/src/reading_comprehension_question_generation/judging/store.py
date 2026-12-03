@@ -8,18 +8,33 @@ import json
 import os
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from rubric_judge import CallAnswer
 
 from reading_comprehension_question_generation.judging.errors import JudgingError
-from reading_comprehension_question_generation.judging.plans import JudgeJob
+from reading_comprehension_question_generation.judging.plans import (
+    JudgeJob,
+    JudgeKind,
+)
 
 STORE_FILENAME = "judge_calls.jsonl"
 
-# Identity, then the call: (kind, model, benchmark_item_id, pair_index, call_key,
-# call_sha). Lookup, append and compaction all key entries this way.
-StoreKey = tuple[str, str, str, int | None, str, str]
+
+class StoreKey(NamedTuple):
+    """Key for one stored judge call
+
+    Lookup, append and compaction all key entries this way. A tuple, so it hashes
+    and compares like one; ``pair_index`` is None for a set.
+    """
+
+    kind: JudgeKind
+    model: str
+    benchmark_item_id: str
+    pair_index: int | None
+    call_key: str
+    call_sha: str
+
 
 # Entry fields in the order they are written, so a rewrite is byte-stable.
 STORE_FIELDS = (
@@ -36,21 +51,24 @@ STORE_FIELDS = (
 
 
 def _store_key(job: JudgeJob, call_key: str, call_sha: str) -> StoreKey:
-    return (
-        job.kind,
-        job.model,
-        job.benchmark_item_id,
-        job.pair_index,
-        call_key,
-        call_sha,
+    return StoreKey(
+        kind=job.kind,
+        model=job.model,
+        benchmark_item_id=job.benchmark_item_id,
+        pair_index=job.pair_index,
+        call_key=call_key,
+        call_sha=call_sha,
     )
 
 
-def _entry_sort_key(key: StoreKey) -> tuple[Any, ...]:
-    """Sort by identity then call; a set's ``pair_index`` None sorts as -1."""
-    kind, model, item_id, pair_index, call_key, call_sha = key
-    index = -1 if pair_index is None else pair_index
-    return (kind, model, item_id, index, call_key, call_sha)
+def _entry_sort_key(key: StoreKey) -> StoreKey:
+    """``key`` in field order, with a set's ``pair_index`` of None sorted as -1.
+
+    None cannot be compared with an int, so sets sort before their pairs.
+    """
+    if key.pair_index is None:
+        return key._replace(pair_index=-1)
+    return key
 
 
 def _entry_line(entry: dict[str, Any]) -> str:
@@ -63,10 +81,11 @@ def _valid_entry(entry: Any, judge_model: str) -> bool:
     """Whether a parsed store line is a usable entry for this judge model."""
     if not isinstance(entry, dict) or any(f not in entry for f in STORE_FIELDS):
         return False
+
     pair_index = entry["pair_index"]
     return (
         entry["judge_model"] == judge_model
-        and entry["kind"] in ("pair", "set")
+        and entry["kind"] in JudgeKind
         and isinstance(entry["model"], str)
         and isinstance(entry["benchmark_item_id"], str)
         and (pair_index is None or type(pair_index) is int)
@@ -114,13 +133,14 @@ class CallStore:
             if not _valid_entry(entry, judge_model):
                 self.ignored += 1
                 continue
-            key = (
-                entry["kind"],
-                entry["model"],
-                entry["benchmark_item_id"],
-                entry["pair_index"],
-                entry["call_key"],
-                entry["call_sha"],
+            # _valid_entry checked the kind, so JudgeKind() cannot fail here.
+            key = StoreKey(
+                kind=JudgeKind(entry["kind"]),
+                model=entry["model"],
+                benchmark_item_id=entry["benchmark_item_id"],
+                pair_index=entry["pair_index"],
+                call_key=entry["call_key"],
+                call_sha=entry["call_sha"],
             )
             self.entries[key] = entry
 
@@ -153,6 +173,7 @@ class CallStore:
         }
         line = _entry_line(entry)
         key = _store_key(job, call_key, call_sha)
+
         with self._lock:
             if self._file is None:
                 self._file = self._open_for_append()
@@ -194,11 +215,15 @@ class CallStore:
         interruption leaves either the old store or the new one.
         """
         self.close()
+
         with self._lock:
             keys = sorted(self._used, key=_entry_sort_key)
             text = "".join(_entry_line(self.entries[key]) for key in keys)
+
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = self.path.with_name(self.path.name + ".tmp")
+
         with tmp_path.open("w", encoding="utf-8", newline="\n") as f:
             f.write(text)
+
         os.replace(tmp_path, self.path)
