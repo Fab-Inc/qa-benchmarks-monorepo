@@ -24,9 +24,9 @@ from reading_comprehension_question_generation.judging.store import (
 
 JUDGMENTS_DIRNAME = "judgments"
 
-# The judge backend: llm(prompt, *, model, max_tokens, response_schema,
-# system_prompt=None) -> record with "response_text". Injected, so this package has
-# no model setup and the self-checks can pass a fake.
+# The judge backend:
+# llm(prompt, *, model, max_tokens, response_schema, system_prompt=None) \
+#   -> record with "response_text".
 JudgeLLM = Callable[..., dict[str, Any]]
 
 JUDGMENT_FIELDS = (
@@ -128,6 +128,7 @@ def _judge_job(
     failed = 0
     if stale:
         fresh = execute_plan(
+            # only rerun stale calls
             filter_calls(job.plan, stale),
             llm=llm,
             judge_model=judge_model,
@@ -180,6 +181,7 @@ def judge_run(
     """
     if workers < 1:
         raise ValueError(f"workers must be at least 1, got {workers}")
+
     out_dir = run_dir / JUDGMENTS_DIRNAME / judge_model_key(judge_model)
     store = CallStore(out_dir / STORE_FILENAME, judge_model)
     jobs, passage_missing = build_judge_jobs(inputs)

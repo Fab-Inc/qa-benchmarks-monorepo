@@ -20,7 +20,10 @@ from reading_comprehension_question_generation.judging import (
     CallStore,
     JudgeKind,
     JudgingError,
+    JudgingInputs,
+    JudgingResult,
     build_judge_jobs,
+    build_judge_summary,
     judge_model_key,
     judge_run,
     load_judging_inputs,
@@ -139,14 +142,39 @@ def test_a_status_row_missing_a_field_names_the_file_line_and_field(
     path = run_dir / "response_status.jsonl"
     lines = path.read_text(encoding="utf-8").splitlines()
     row = json.loads(lines[1])
-    del row["extracted_pairs"]
+    # requested_pairs is required too: the benchmark item score divides by it.
+    del row["requested_pairs"], row["extracted_pairs"]
     lines[1] = json.dumps(row)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     with pytest.raises(JudgingError) as excinfo:
         load_judging_inputs(run_dir)
 
-    assert str(excinfo.value) == (f"{path}:2: missing field(s) extracted_pairs")
+    assert str(excinfo.value) == (
+        f"{path}:2: missing field(s) requested_pairs, extracted_pairs"
+    )
+
+
+def test_a_response_on_two_status_rows_is_an_error_naming_both_lines(
+    judging_run,
+) -> None:
+    # The fixture already has en-1 under two models and loads cleanly, so only a
+    # repeated (model, benchmark_item_id) is rejected.
+    run_dir = judging_run()
+    path = run_dir / "response_status.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join([*lines, lines[0]]) + "\n", encoding="utf-8")
+    first = json.loads(lines[0])
+
+    with pytest.raises(JudgingError) as excinfo:
+        load_judging_inputs(run_dir)
+
+    # The item score needs exactly one response per model and benchmark item.
+    message = str(excinfo.value)
+    assert message.startswith(f"{path}:{len(lines) + 1}: ")
+    assert message.endswith("already appear on line 1")
+    assert repr(first["model"]) in message
+    assert repr(first["benchmark_item_id"]) in message
 
 
 # --- plans -----------------------------------------------------------------------
@@ -420,6 +448,10 @@ def test_a_failed_call_leaves_na_rows_is_not_saved_and_is_retried_next_run(
     assert counts["set_judgments_with_failed_sections"] == 2
     assert (counts["mean_set_score"], counts["sets_scored"]) == (None, 0)
     assert counts["pair_judgments_with_failed_sections"] == 0
+    # AC-027: a judge failure leaves the benchmark item unscored, never a low score.
+    assert counts["benchmark_item_scores"] == {"en-1": None, "sw-1": None}
+    assert counts["benchmark_items_scored"] == 0
+    assert counts["benchmark_items_unscored_by_reason"] == {"failed": 2}
 
     judge = fake_judge()
     _, retried, summary = _judge_and_write(run_dir, judge)
@@ -427,6 +459,8 @@ def test_a_failed_call_leaves_na_rows_is_not_saved_and_is_retried_next_run(
     assert judge.criteria_called() == [failing, failing]
     assert all(row["failed_sections"] == [] for row in retried.set_rows)
     assert summary["models"]["m-a"]["sets_scored"] == 2
+    assert summary["models"]["m-a"]["benchmark_items_scored"] == 2
+    assert summary["models"]["m-a"]["benchmark_items_unscored_by_reason"] == {}
 
 
 def test_the_store_ignores_unreadable_lines_and_other_judge_models(
@@ -485,7 +519,7 @@ def test_a_weight_only_rubric_edit_makes_no_calls_and_rescores(
 ) -> None:
     run_dir = judging_run()
     use_rubrics()
-    _, first, _ = _judge_and_write(run_dir, fake_judge())
+    _, first, first_summary = _judge_and_write(run_dir, fake_judge())
 
     def reweight(sections):
         # The last pair criterion is answered "No" by the stand-in judge, so a
@@ -494,7 +528,7 @@ def test_a_weight_only_rubric_edit_makes_no_calls_and_rescores(
 
     use_rubrics(pair=reweight)
     judge = fake_judge()
-    _, second, _ = _judge_and_write(run_dir, judge)
+    _, second, second_summary = _judge_and_write(run_dir, judge)
 
     # AC-025: scoring-only edits cost no judge call but change the written scores.
     assert judge.calls == []
@@ -507,6 +541,11 @@ def test_a_weight_only_rubric_edit_makes_no_calls_and_rescores(
     assert [r["final_score"] for r in second.set_rows] == [
         r["final_score"] for r in first.set_rows
     ]
+    # AC-027: benchmark item scores follow the rescored pairs, still with no call.
+    before = first_summary["models"]["m-a"]["benchmark_item_scores"]
+    after = second_summary["models"]["m-a"]["benchmark_item_scores"]
+    assert list(after) == list(before) == ["en-1", "sw-1"]
+    assert all(after[item] < before[item] for item in before)
 
 
 def test_a_different_judge_model_rejudges_every_call_in_its_own_folder(
@@ -580,3 +619,89 @@ def test_criteria_and_sections_added_or_removed_in_a_rubric_change_the_rows(
         assert list(row["sections"])[-1] == "ExtraSetChecks"
         assert row["section_scores"]["ExtraSetChecks"]["score"] == 100.0
         assert row["section_weights"]["ExtraSetChecks"] == 1.0
+
+
+# --- benchmark item scores on hand-built rows -------------------------------------
+#
+# build_judge_summary is pure arithmetic on written rows, so these cases set exact
+# scores and pair counts that the stand-in judge cannot produce.
+
+
+def _status(item: str, requested: int, extracted: int) -> dict:
+    return {
+        "run_id": "r",
+        "model": "m",
+        "benchmark_item_id": item,
+        "parse_status": "ok" if requested == extracted else "count_mismatch",
+        "requested_pairs": requested,
+        "extracted_pairs": extracted,
+    }
+
+
+def _judged(item: str, score: float | None, failed: tuple[str, ...] = ()) -> dict:
+    return {
+        "model": "m",
+        "benchmark_item_id": item,
+        "final_score": score,
+        "failed_sections": list(failed),
+    }
+
+
+def _model_m_summary(statuses, pair_rows, set_rows) -> dict:
+    """Model ``m``'s summary for the given status, pair and set rows."""
+    inputs = JudgingInputs(
+        pairs=[],
+        statuses=statuses,
+        passages={},
+        items_check={},
+        pair_rubric={},
+        set_rubric={},
+    )
+    result = JudgingResult(
+        judge_model=JUDGE,
+        out_dir=Path("unused"),
+        pair_rows=pair_rows,
+        set_rows=set_rows,
+        passage_missing=[],
+        store=None,  # the summary never reads the store
+        calls_reused=0,
+        calls_made=0,
+        calls_failed=0,
+    )
+    return build_judge_summary(result, inputs)["models"]["m"]
+
+
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [
+        # The spec's worked example: 0.5 * 280 / 5 + 0.5 * 70. The fifth requested
+        # pair was never extracted and counts as 0.
+        pytest.param(5, 63.0, id="spec-example-requested-above-extracted"),
+        # More pairs extracted than requested: divide by the 4 extracted, so the
+        # score stays within 0-100 (dividing by 2 would give 105).
+        pytest.param(2, 70.0, id="extracted-above-requested"),
+    ],
+)
+def test_a_benchmark_item_score_halves_pairs_over_the_larger_count_and_the_set(
+    requested: int, expected: float
+) -> None:
+    pairs = [_judged("b-1", score) for score in (80, 60, 100, 40)]
+
+    summary = _model_m_summary(
+        [_status("b-1", requested, 4)], pairs, [_judged("b-1", 70)]
+    )
+
+    assert summary["benchmark_item_scores"] == {"b-1": expected}
+    assert summary["benchmark_items_scored"] == 1
+    assert summary["benchmark_items_unscored_by_reason"] == {}
+
+
+def test_an_item_both_not_judged_and_failed_is_counted_once_as_not_judged() -> None:
+    # Three pairs extracted but only two judged, and one of those failed.
+    pairs = [_judged("b-1", 50), _judged("b-1", None, failed=("S",))]
+
+    summary = _model_m_summary([_status("b-1", 3, 3)], pairs, [_judged("b-1", 40)])
+
+    assert summary["benchmark_item_scores"] == {"b-1": None}
+    assert summary["benchmark_items_scored"] == 0
+    assert summary["benchmark_items_unscored_by_reason"] == {"not_judged": 1}

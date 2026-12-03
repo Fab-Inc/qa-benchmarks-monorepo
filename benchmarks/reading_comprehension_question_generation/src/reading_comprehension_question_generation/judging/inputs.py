@@ -35,6 +35,7 @@ STATUS_REQUIRED_FIELDS = (
     "model",
     "benchmark_item_id",
     "parse_status",
+    "requested_pairs",
     "extracted_pairs",
 )
 
@@ -57,8 +58,13 @@ class JudgingInputs:
     rubrics: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
-def _read_rows(path: Path, required_fields: tuple[str, ...]) -> list[dict[str, Any]]:
-    """Read a run's JSONL file, naming the file and line of any unusable row."""
+def _read_numbered_rows(
+    path: Path, required_fields: tuple[str, ...]
+) -> list[tuple[int, dict[str, Any]]]:
+    """Read a run's JSONL file as ``(line_number, row)`` pairs.
+
+    Names the file and line of any unusable row.
+    """
     rows = []
     try:
         for line_number, row in read_jsonl(path):
@@ -67,12 +73,38 @@ def _read_rows(path: Path, required_fields: tuple[str, ...]) -> list[dict[str, A
                 raise JudgingError(
                     f"{path}:{line_number}: missing field(s) {', '.join(missing)}"
                 )
-            rows.append(row)
+            rows.append((line_number, row))
     except JudgingError:
         raise
     except ValueError as exc:
         raise JudgingError(str(exc)) from exc
     return rows
+
+
+def _read_rows(path: Path, required_fields: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Read a run's JSONL file, naming the file and line of any unusable row."""
+    return [row for _, row in _read_numbered_rows(path, required_fields)]
+
+
+def _read_statuses(path: Path) -> list[dict[str, Any]]:
+    """Read ``response_status.jsonl``, allowing one row per response.
+
+    The benchmark item score needs exactly one response per
+    ``(model, benchmark_item_id)``, so a repeat is an unreadable-run error naming
+    both lines. ``extract-pairs`` never writes one.
+    """
+    first_line: dict[tuple[str, str], int] = {}
+    statuses = []
+    for line_number, row in _read_numbered_rows(path, STATUS_REQUIRED_FIELDS):
+        key = (str(row["model"]), str(row["benchmark_item_id"]))
+        if key in first_line:
+            raise JudgingError(
+                f"{path}:{line_number}: model {key[0]!r} and benchmark item "
+                f"{key[1]!r} already appear on line {first_line[key]}"
+            )
+        first_line[key] = line_number
+        statuses.append(row)
+    return statuses
 
 
 def _load_passages(
@@ -162,9 +194,7 @@ def load_judging_inputs(run_dir: Path, items_path: Path | None = None) -> Judgin
         path=run_dir / PAIRS_FILENAME, required_fields=PAIR_REQUIRED_FIELDS
     )
 
-    statuses = _read_rows(
-        path=run_dir / RESPONSE_STATUS_FILENAME, required_fields=STATUS_REQUIRED_FIELDS
-    )
+    statuses = _read_statuses(run_dir / RESPONSE_STATUS_FILENAME)
 
     passages, items_check = _load_passages(run_dir, items_path)
 

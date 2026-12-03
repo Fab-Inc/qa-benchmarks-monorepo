@@ -17,6 +17,16 @@ PAIR_JUDGMENTS_FILENAME = "pair_judgments.jsonl"
 SET_JUDGMENTS_FILENAME = "set_judgments.jsonl"
 JUDGE_SUMMARY_FILENAME = "judge_summary.json"
 
+# Why a benchmark item has no score, checked in this order (first match wins).
+UNSCORED_NO_PAIRS = "no_pairs"
+UNSCORED_NOT_JUDGED = "not_judged"
+UNSCORED_FAILED = "failed"
+
+# Weights for aggregated pair scores and set score.
+# NOTE: we might end up with another aggregation logic than weighted average.s
+PAIR_SCORE_WEIGHT = 0.5
+SET_SCORE_WEIGHT = 0.5
+
 
 def _write_text(path: Path, text: str) -> None:
     """UTF-8 with ``\\n`` line endings on every platform."""
@@ -36,17 +46,76 @@ def _set_order(row: dict[str, Any]) -> tuple[str, str]:
     return (str(row["model"]), str(row["benchmark_item_id"]))
 
 
+def _is_scored(row: dict[str, Any]) -> bool:
+    """A judgment counts as scored when no section failed and it has a score."""
+    return not row["failed_sections"] and row["final_score"] is not None
+
+
 def _mean_score(rows: list[dict[str, Any]]) -> tuple[float | None, int]:
     """Mean ``final_score`` over judgments with no failed sections and a score.
 
     Returns ``(mean, count)``; the mean is None when no judgment qualifies.
     """
-    scores = [
-        row["final_score"]
-        for row in rows
-        if not row["failed_sections"] and row["final_score"] is not None
-    ]
+    scores = [row["final_score"] for row in rows if _is_scored(row)]
     return (sum(scores) / len(scores) if scores else None), len(scores)
+
+
+def _benchmark_item_scores(
+    statuses: list[dict[str, Any]],
+    pair_rows: list[dict[str, Any]],
+    set_rows: list[dict[str, Any]],
+) -> tuple[dict[str, float | None], Counter[str]]:
+    """Score each of one model's responses from its pair and set judgments.
+
+    Placeholder scoring logic:
+                            sum(pair scores)
+    item score = 0.5 * -------------------------- + 0.5 * set score
+                        max(requested, extracted)
+
+    so requested pairs that were never extracted count as 0 and the score stays
+    within 0-100.
+
+    An item gets N/A score (``None``), counted under the first reason that applies:
+    no pairs extracted; not every pair (or the set) judged, which covers a missing
+    passage; or any judgment with failed sections or no score, so a judge failure
+    never reads as a low score.
+
+    Assumes one status row per ``(model, benchmark_item_id)``, which
+    ``load_judging_inputs`` enforces. Returns ``(scores by item id, unscored
+    counts by reason)``.
+    """
+    pairs_by_item: dict[str, list[dict[str, Any]]] = {}
+    for row in pair_rows:
+        pairs_by_item.setdefault(str(row["benchmark_item_id"]), []).append(row)
+    set_by_item = {str(row["benchmark_item_id"]): row for row in set_rows}
+
+    scores: dict[str, float | None] = {}
+    unscored: Counter[str] = Counter()
+    for status in statuses:  # iterate through benchmark item statuses
+        item_id = str(status["benchmark_item_id"])
+        requested, extracted = status["requested_pairs"], status["extracted_pairs"]
+        pairs = pairs_by_item.get(item_id, [])
+        set_row = set_by_item.get(item_id)
+
+        reason = None
+        if extracted == 0:
+            reason = UNSCORED_NO_PAIRS
+        elif len(pairs) != extracted or set_row is None:
+            reason = UNSCORED_NOT_JUDGED
+        elif not all(_is_scored(row) for row in [*pairs, set_row]):
+            reason = UNSCORED_FAILED
+
+        if reason is None:
+            pair_sum = sum(row["final_score"] for row in pairs)
+            # extracted > 0 here, so the divisor is never 0.
+            scores[item_id] = (
+                PAIR_SCORE_WEIGHT * pair_sum / max(requested, extracted)
+                + SET_SCORE_WEIGHT * set_row["final_score"]
+            )
+        else:
+            scores[item_id] = None
+            unscored[reason] += 1
+    return dict(sorted(scores.items())), unscored
 
 
 def _model_summary(
@@ -54,7 +123,7 @@ def _model_summary(
     result: JudgingResult,
     inputs: JudgingInputs,
 ) -> dict[str, Any]:
-    """One generation model's counts and mean scores."""
+    """One generation model's counts, mean scores and benchmark item scores."""
     pair_rows = [row for row in result.pair_rows if row["model"] == model]
     set_rows = [row for row in result.set_rows if row["model"] == model]
 
@@ -68,6 +137,15 @@ def _model_summary(
     missing = [pair for pair in result.passage_missing if pair["model"] == model]
     mean_pair, pairs_scored = _mean_score(pair_rows)
     mean_set, sets_scored = _mean_score(set_rows)
+    item_scores, unscored = _benchmark_item_scores(
+        statuses=[status for status in inputs.statuses if status["model"] == model],
+        pair_rows=pair_rows,
+        set_rows=set_rows,
+    )
+    item_scored = sum(1 for score in item_scores.values() if score is not None)
+    benchmark_score = sum(
+        score for score in item_scores.values() if score is not None
+    ) / max(1, item_scored)
 
     return {
         "pairs_judged": len(pair_rows),
@@ -87,6 +165,11 @@ def _model_summary(
         "pairs_scored": pairs_scored,
         "mean_set_score": mean_set,
         "sets_scored": sets_scored,
+        # Per item only: no mean, sum or other aggregate of these (AC-026).
+        "benchmark_item_scores": item_scores,
+        "benchmark_items_scored": item_scored,
+        "benchmark_score": benchmark_score,
+        "benchmark_items_unscored_by_reason": dict(sorted(unscored.items())),
     }
 
 
@@ -94,7 +177,8 @@ def build_judge_summary(result: JudgingResult, inputs: JudgingInputs) -> dict[st
     """The ``judge_summary.json`` content: provenance, then per-model results.
 
     Models come from both the status rows and the pairs, so a model whose
-    responses all had zero pairs still appears. No combined or ranked score.
+    responses all had zero pairs still appears. Benchmark item scores are per
+    item; there is no per-model combined or ranked score.
     """
     run_ids = [row["run_id"] for row in inputs.statuses + inputs.pairs]
     models = sorted({str(row["model"]) for row in inputs.statuses + inputs.pairs})

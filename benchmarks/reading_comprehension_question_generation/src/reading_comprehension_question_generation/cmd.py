@@ -1,6 +1,7 @@
 """Command-line interface for the reading comprehension question generation (rcqg)."""
 
 from pathlib import Path
+from typing import Any
 
 import typer
 from phonics_benchmark.cmd import (
@@ -389,6 +390,16 @@ def _format_mean(mean: float | None, count: int) -> str:
     return "n/a" if mean is None else f"{mean:.1f} (n={count})"
 
 
+def _format_item_counts(counts: dict[str, Any]) -> str:
+    """Benchmark items scored and unscored; never an aggregate of their scores."""
+    unscored = counts["benchmark_items_unscored_by_reason"]
+    reasons = ", ".join(f"{k}={v}" for k, v in unscored.items())
+    return (
+        f"{counts['benchmark_items_scored']} benchmark item(s) scored, "
+        f"{sum(unscored.values())} unscored" + (f" ({reasons})" if reasons else "")
+    )
+
+
 def judge_pairs_cmd(
     run_id: str | None = typer.Option(
         None,
@@ -499,7 +510,8 @@ def judge_pairs_cmd(
             f"{counts['sets_judged']} set(s) judged "
             f"({counts['set_judgments_with_failed_sections']} with failed "
             f"sections), mean set score "
-            f"{_format_mean(counts['mean_set_score'], counts['sets_scored'])}"
+            f"{_format_mean(counts['mean_set_score'], counts['sets_scored'])}; "
+            f"{_format_item_counts(counts)}"
             + (f"; not judged: {not_judged}" if not_judged else "")
         )
     typer.echo(
