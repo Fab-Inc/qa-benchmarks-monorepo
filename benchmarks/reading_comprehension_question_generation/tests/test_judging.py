@@ -1,0 +1,582 @@
+"""Tests for the judging step's package: inputs, plans, the call store, the judging
+loop and the output writers.
+
+Every judge is the ``FakeJudge`` stand-in from ``conftest.py``; no provider or
+network call is made. Rubric edits use temporary copies (``use_rubrics``), never
+the committed draft rubrics. Expected criterion and call counts are read from the
+loaded rubrics, not hard-coded, so the tests keep working as the drafts change.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+from reading_comprehension_question_generation.judging import (
+    JUDGE_SUMMARY_FILENAME,
+    JUDGMENTS_DIRNAME,
+    PAIR_JUDGMENTS_FILENAME,
+    SET_JUDGMENTS_FILENAME,
+    STORE_FILENAME,
+    CallStore,
+    JudgeKind,
+    JudgingError,
+    build_judge_jobs,
+    judge_model_key,
+    judge_run,
+    load_judging_inputs,
+    write_judging_outputs,
+)
+from reading_comprehension_question_generation.judging import inputs as judging_inputs
+from reading_comprehension_question_generation.utils import read_jsonl
+from rubric_judge import load_rubric, rubric_sha256, score_judgment
+
+JUDGE = "judge-x"
+OUTPUT_FILES = (
+    PAIR_JUDGMENTS_FILENAME,
+    SET_JUDGMENTS_FILENAME,
+    STORE_FILENAME,
+    JUDGE_SUMMARY_FILENAME,
+)
+
+
+def _criteria(rubric) -> list[str]:
+    return [c.id for section in rubric.values() for c in section.criteria]
+
+
+def _judge_and_write(run_dir: Path, llm, *, judge_model: str = JUDGE, workers=2):
+    """One judging run as the command does it: load, judge, write."""
+    inputs = load_judging_inputs(run_dir)
+    result = judge_run(
+        run_dir, inputs, judge_model=judge_model, llm=llm, workers=workers
+    )
+    summary = write_judging_outputs(result, inputs)
+    return inputs, result, summary
+
+
+def _output_bytes(run_dir: Path, judge_model: str = JUDGE) -> dict[str, bytes]:
+    out = run_dir / JUDGMENTS_DIRNAME / judge_model_key(judge_model)
+    return {name: (out / name).read_bytes() for name in OUTPUT_FILES}
+
+
+def _rows(path: Path) -> list[dict]:
+    return [row for _, row in read_jsonl(path)]
+
+
+# --- utils.read_jsonl ------------------------------------------------------------
+
+
+def test_read_jsonl_skips_blank_lines_and_numbers_lines_as_an_editor_does(
+    tmp_path,
+) -> None:
+    path = tmp_path / "rows.jsonl"
+    path.write_text('{"a": 1}\n\n   \n{"a": 2}\n', encoding="utf-8")
+
+    assert list(read_jsonl(path)) == [(1, {"a": 1}), (4, {"a": 2})]
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (b'{"a": 1}\n{"a": \n', "rows.jsonl:2: invalid JSON"),
+        (b'{"a": 1}\n[1, 2]\n', "rows.jsonl:2: not a JSON object"),
+        (b'{"a": "\xff"}\n', "rows.jsonl: not valid UTF-8"),
+    ],
+    ids=["invalid-json", "not-an-object", "invalid-utf8"],
+)
+def test_read_jsonl_names_the_file_and_line_of_an_unusable_line(
+    tmp_path, content, expected
+) -> None:
+    path = tmp_path / "rows.jsonl"
+    path.write_bytes(content)
+
+    with pytest.raises(ValueError, match=expected):
+        list(read_jsonl(path))
+
+
+# --- inputs ----------------------------------------------------------------------
+
+
+def test_inputs_load_the_run_the_items_passages_and_both_committed_rubrics(
+    judging_run,
+) -> None:
+    run_dir = judging_run()
+
+    inputs = load_judging_inputs(run_dir)
+
+    pair_rubric_path = judging_inputs.PAIR_RUBRIC_PATH
+    set_rubric_path = judging_inputs.SET_RUBRIC_PATH
+    # AC-017: the committed drafts sit beside cmd.py and are the rubrics used.
+    assert pair_rubric_path.name == "reading_comp_pair_rubric.yaml"
+    assert set_rubric_path.name == "reading_comp_set_rubric.yaml"
+    assert (pair_rubric_path.parent / "cmd.py").is_file()
+    assert _criteria(inputs.pair_rubric) == _criteria(load_rubric(pair_rubric_path))
+    assert _criteria(inputs.set_rubric) == _criteria(load_rubric(set_rubric_path))
+    assert inputs.rubrics == {
+        "pair": {
+            "file": "reading_comp_pair_rubric.yaml",
+            "rubric_sha256": rubric_sha256(pair_rubric_path),
+        },
+        "set": {
+            "file": "reading_comp_set_rubric.yaml",
+            "rubric_sha256": rubric_sha256(set_rubric_path),
+        },
+    }
+    assert len(inputs.pairs) == 8  # 3 + 2 for m-a, 3 for gone-1
+    assert len(inputs.statuses) == 5
+    # AC-002: the passage is the item's text_content, exactly.
+    assert inputs.passages["en-1"] == (
+        "A hen sat on a mat. {She} laid an egg – “a big one”."
+    )
+    assert inputs.items_check["match"] is True
+    assert inputs.items_check["passages_verified"] is True
+    assert inputs.items_check["recorded_sha256"] == inputs.items_check["current_sha256"]
+
+
+def test_a_status_row_missing_a_field_names_the_file_line_and_field(
+    judging_run,
+) -> None:
+    run_dir = judging_run()
+    path = run_dir / "response_status.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    row = json.loads(lines[1])
+    del row["extracted_pairs"]
+    lines[1] = json.dumps(row)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    with pytest.raises(JudgingError) as excinfo:
+        load_judging_inputs(run_dir)
+
+    assert str(excinfo.value) == (f"{path}:2: missing field(s) extracted_pairs")
+
+
+# --- plans -----------------------------------------------------------------------
+
+
+def test_every_pair_gets_one_pair_plan_with_its_passage_question_and_answer(
+    judging_run,
+) -> None:
+    inputs = load_judging_inputs(judging_run())
+
+    jobs, _ = build_judge_jobs(inputs)
+
+    pair_jobs = [j for j in jobs if j.kind is JudgeKind.PAIR]
+    # AC-001: every pair with a passage, count_mismatch included, exactly once.
+    assert [(j.model, j.benchmark_item_id, j.pair_index) for j in pair_jobs] == [
+        ("m-a", "en-1", 1),
+        ("m-a", "en-1", 2),
+        ("m-a", "en-1", 3),
+        ("m-a", "sw-1", 1),
+        ("m-a", "sw-1", 2),
+    ]
+    assert [j.pairs[0]["parse_status"] for j in pair_jobs] == ["ok"] * 3 + [
+        "count_mismatch"
+    ] * 2
+    job = pair_jobs[1]
+    # One call per pair-rubric criterion (call_per: question in the drafts).
+    assert len(job.plan.calls) == len(_criteria(inputs.pair_rubric))
+    assert job.plan.item.text == "Question: Q2 {x}?\nAnswer: A2 é"
+    assert job.plan.item.placeholders is None
+    for call in job.plan.calls:
+        # AC-002: passage, question and answer reach the judge verbatim.
+        assert inputs.passages["en-1"] in call.prompt
+        assert "Q2 {x}?" in call.prompt and "A2 é" in call.prompt
+        assert call.system_prompt is None
+
+
+def test_each_response_gets_one_set_plan_listing_its_pairs_by_pair_index(
+    judging_run,
+) -> None:
+    run_dir = judging_run()
+    # Shuffle pairs.jsonl so the plan's ordering, not the file's, is tested.
+    path = run_dir / "pairs.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(reversed(lines)) + "\n", encoding="utf-8")
+    inputs = load_judging_inputs(run_dir)
+
+    jobs, _ = build_judge_jobs(inputs)
+
+    set_jobs = [j for j in jobs if j.kind is JudgeKind.SET]
+    assert [(j.model, j.benchmark_item_id, j.pair_index) for j in set_jobs] == [
+        ("m-a", "en-1", None),
+        ("m-a", "sw-1", None),
+    ]
+    # AC-004: the response's pairs together, in pair_index order; only the
+    # question line carries the number.
+    assert set_jobs[1].plan.item.text == (
+        "Question 1: Q1 {x}?\nAnswer: A1 é\n\nQuestion 2: Q2 {x}?\nAnswer: A2 é"
+    )
+    assert [p["pair_index"] for p in set_jobs[0].pairs] == [1, 2, 3]
+    assert len(set_jobs[0].plan.calls) == len(_criteria(inputs.set_rubric))
+    assert all(
+        inputs.passages["en-1"] in call.prompt for call in set_jobs[0].plan.calls
+    )
+
+
+def test_pairs_whose_passage_is_missing_are_set_aside_not_planned(
+    judging_run,
+) -> None:
+    inputs = load_judging_inputs(judging_run())
+
+    jobs, passage_missing = build_judge_jobs(inputs)
+
+    assert not [j for j in jobs if j.benchmark_item_id == "gone-1"]
+    assert [
+        (p["model"], p["benchmark_item_id"], p["pair_index"]) for p in passage_missing
+    ] == [("m-b", "gone-1", 1), ("m-b", "gone-1", 2), ("m-b", "gone-1", 3)]
+
+
+def test_a_repeated_pair_index_within_a_response_is_an_error(judging_run) -> None:
+    run_dir = judging_run()
+    path = run_dir / "pairs.jsonl"
+    first = path.read_text(encoding="utf-8").splitlines()[0]
+    with path.open("a", encoding="utf-8") as f:
+        f.write(first + "\n")
+    inputs = load_judging_inputs(run_dir)
+
+    with pytest.raises(JudgingError, match=r"'m-a', item 'en-1' repeats a pair_index"):
+        build_judge_jobs(inputs)
+
+
+# --- judging loop, store and outputs ---------------------------------------------
+
+
+def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
+    judging_run, fake_judge
+) -> None:
+    run_dir = judging_run()
+    judge = fake_judge(verdicts={"set_no_repetition": "Yes"})
+    inputs = load_judging_inputs(run_dir)
+    jobs, _ = build_judge_jobs(inputs)
+    planned = sum(len(job.plan.calls) for job in jobs)
+
+    result = judge_run(run_dir, inputs, judge_model=JUDGE, llm=judge, workers=3)
+
+    assert len(judge.calls) == planned
+    assert {model for _, model in judge.calls} == {JUDGE}
+    assert (result.calls_reused, result.calls_made, result.calls_failed) == (
+        0,
+        planned,
+        0,
+    )
+    pair_criteria = _criteria(inputs.pair_rubric)
+    set_criteria = _criteria(inputs.set_rubric)
+    assert len(result.pair_rows) == 5 and len(result.set_rows) == 2
+    for row in result.pair_rows:
+        assert list(row) == [
+            "run_id", "model", "benchmark_item_id", "text_id", "pair_index",
+            "question", "answer", "parse_status", "judge_model", "tags",
+            "section_weights", "sections", "failed_sections", "token_usage",
+            "call_shas", "final_score", "section_scores",
+        ]  # fmt: skip
+        assert row["run_id"] == "jrun" and row["judge_model"] == JUDGE
+        criteria = {
+            r["criterion_id"]: r for rows in row["sections"].values() for r in rows
+        }
+        # AC-003: every pair-rubric criterion, evidence lists as returned.
+        assert list(criteria) == pair_criteria
+        assert criteria["answer_sources"]["evidence"] == [{"quote": fake_judge.QUOTE}]
+        assert criteria["pair_skill_scope"]["evidence"] == [{"target_skill": "literal"}]
+        assert row["failed_sections"] == []
+        assert len(row["call_shas"]) == len(pair_criteria)
+        # The stored score is rubric_judge's score of the stored judgment.
+        assert row["final_score"] == score_judgment(row)["final_score"]
+        assert row["final_score"] is not None
+    count_mismatch = result.pair_rows[3]
+    assert (count_mismatch["benchmark_item_id"], count_mismatch["pair_index"]) == (
+        "sw-1",
+        1,
+    )
+    assert count_mismatch["parse_status"] == "count_mismatch"
+    for row, (item, status, indexes) in zip(
+        result.set_rows,
+        [("en-1", "ok", [1, 2, 3]), ("sw-1", "count_mismatch", [1, 2])],
+        strict=True,
+    ):
+        assert list(row)[:8] == [
+            "run_id", "model", "benchmark_item_id", "text_id", "parse_status",
+            "judged_pairs", "pair_indexes", "judge_model",
+        ]  # fmt: skip
+        # AC-004 / AC-005: set criteria, status and number of pairs judged.
+        assert (row["benchmark_item_id"], row["parse_status"]) == (item, status)
+        assert (row["judged_pairs"], row["pair_indexes"]) == (len(indexes), indexes)
+        assert [
+            r["criterion_id"] for rows in row["sections"].values() for r in rows
+        ] == set_criteria
+        assert row["final_score"] == score_judgment(row)["final_score"] > 0
+
+
+def test_a_rerun_with_the_same_judge_makes_no_calls_and_identical_files(
+    judging_run, fake_judge
+) -> None:
+    run_dir = judging_run()
+    _judge_and_write(run_dir, fake_judge())
+    first = _output_bytes(run_dir)
+    judge = fake_judge()
+
+    _, result, _ = _judge_and_write(run_dir, judge, workers=1)
+
+    assert judge.calls == []
+    assert result.calls_made == 0
+    assert result.calls_reused == sum(
+        len(row["call_shas"]) for row in result.pair_rows + result.set_rows
+    )
+    # AC-015: same bytes, written in a fixed order.
+    assert _output_bytes(run_dir) == first
+
+
+def test_an_interrupted_run_resumes_without_repeating_completed_calls(
+    judging_run, fake_judge
+) -> None:
+    run_dir = judging_run()
+    inputs = load_judging_inputs(run_dir)
+    jobs, _ = build_judge_jobs(inputs)
+    planned = sum(len(job.plan.calls) for job in jobs)
+    store_path = run_dir / JUDGMENTS_DIRNAME / judge_model_key(JUDGE) / STORE_FILENAME
+    first_plan_calls = len(jobs[0].plan.calls)
+
+    with pytest.raises(fake_judge.Interrupted):
+        judge_run(
+            run_dir,
+            inputs,
+            judge_model=JUDGE,
+            llm=fake_judge(interrupt_after=first_plan_calls + 2),
+            workers=1,
+        )
+    saved = len(store_path.read_bytes().splitlines())
+    assert first_plan_calls <= saved <= first_plan_calls + 2
+    # A kill in the middle of writing leaves a torn last line.
+    with store_path.open("ab") as f:
+        f.write(b'{"judge_model": "judge-x", "kind": "pa')
+
+    judge = fake_judge()
+    result = judge_run(run_dir, inputs, judge_model=JUDGE, llm=judge, workers=2)
+
+    assert result.store.ignored == 1
+    assert len(judge.calls) == planned - saved
+    assert result.calls_reused == saved
+    # The torn line did not swallow the entries appended after it.
+    reloaded = CallStore(store_path, JUDGE)
+    assert (reloaded.ignored, len(reloaded.entries)) == (1, planned)
+
+
+def test_editing_one_criterion_question_rejudges_only_that_criterion(
+    judging_run, fake_judge, use_rubrics
+) -> None:
+    run_dir = judging_run()
+    use_rubrics()
+    _judge_and_write(run_dir, fake_judge())
+    store_path = run_dir / JUDGMENTS_DIRNAME / judge_model_key(JUDGE) / STORE_FILENAME
+    before = {
+        (e["kind"], e["benchmark_item_id"], e["pair_index"], e["call_key"]): e[
+            "call_sha"
+        ]
+        for _, e in read_jsonl(store_path)
+    }
+
+    def reword(sections):
+        # The last criterion of the rubric's last section, whatever its names.
+        criterion = list(sections.values())[-1]["criteria"][-1]
+        criterion["question"] += " Answer for a child who is just learning English."
+
+    use_rubrics(pair=reword)
+    edited_id = _criteria(load_judging_inputs(run_dir).pair_rubric)[-1]
+    judge = fake_judge()
+    _, result, _ = _judge_and_write(run_dir, judge)
+
+    # AC-025: one call for the edited criterion in each of the 5 pair plans.
+    assert judge.criteria_called() == [edited_id] * 5
+    assert result.calls_reused == len(before) - 5
+    after = {
+        (e["kind"], e["benchmark_item_id"], e["pair_index"], e["call_key"]): e[
+            "call_sha"
+        ]
+        for _, e in read_jsonl(store_path)
+    }
+    changed = {key for key in before if before[key] != after[key]}
+    assert len(changed) == 5 and all(key[3].endswith(edited_id) for key in changed)
+    # Compaction kept one entry per current call, none for the old wording.
+    assert len(after) == len(before)
+
+
+def test_a_failed_call_leaves_na_rows_is_not_saved_and_is_retried_next_run(
+    judging_run, fake_judge, no_retry_sleep
+) -> None:
+    run_dir = judging_run()
+    failing = "set_order"
+    inputs, result, summary = _judge_and_write(run_dir, fake_judge(fail={failing}))
+    (set_section,) = inputs.set_rubric
+
+    # AC-010: the run finishes; each set judgment records the failed section.
+    assert result.calls_failed == 2
+    for row in result.set_rows:
+        assert row["failed_sections"] == [set_section]
+        rows = {r["criterion_id"]: r for rows in row["sections"].values() for r in rows}
+        assert rows[failing]["response"] == "N/A"
+        # AC-014: absent from call_shas and from the store.
+        assert not [key for key in row["call_shas"] if key.endswith(failing)]
+    store = run_dir / JUDGMENTS_DIRNAME / judge_model_key(JUDGE) / STORE_FILENAME
+    assert not [e for _, e in read_jsonl(store) if e["call_key"].endswith(failing)]
+    counts = summary["models"]["m-a"]
+    assert counts["set_judgments_with_failed_sections"] == 2
+    assert (counts["mean_set_score"], counts["sets_scored"]) == (None, 0)
+    assert counts["pair_judgments_with_failed_sections"] == 0
+
+    judge = fake_judge()
+    _, retried, summary = _judge_and_write(run_dir, judge)
+
+    assert judge.criteria_called() == [failing, failing]
+    assert all(row["failed_sections"] == [] for row in retried.set_rows)
+    assert summary["models"]["m-a"]["sets_scored"] == 2
+
+
+def test_the_store_ignores_unreadable_lines_and_other_judge_models(
+    tmp_path,
+) -> None:
+    path = tmp_path / STORE_FILENAME
+    good = {
+        "judge_model": JUDGE,
+        "kind": "pair",
+        "model": "m-a",
+        "benchmark_item_id": "en-1",
+        "pair_index": 1,
+        "call_key": "S::c1",
+        "call_sha": "abc",
+        "data": {"c1": "Yes"},
+        "usage": None,
+    }
+    bad = [
+        {**good, "judge_model": "other-judge"},
+        {**good, "kind": "paragraph"},
+        {**good, "pair_index": "1"},
+        {**good, "data": "Yes"},
+        {k: v for k, v in good.items() if k != "usage"},
+        [1, 2],
+    ]
+    lines = [json.dumps(entry).encode() for entry in [good, *bad]]
+    path.write_bytes(b"\n".join([*lines, b"", b"\xff\xfe not utf-8", b"{torn"]))
+
+    store = CallStore(path, JUDGE)
+
+    assert store.ignored == len(bad) + 2
+    assert list(store.entries.values()) == [good]
+    assert store.entries.popitem()[0].kind is JudgeKind.PAIR
+
+
+def test_without_a_recorded_items_hash_the_summary_says_passages_not_verified(
+    judging_run, fake_judge
+) -> None:
+    run_dir = judging_run(record_hash=False)
+
+    _, result, summary = _judge_and_write(run_dir, fake_judge())
+
+    # AC-008: judging goes ahead, and the summary says the check was not made.
+    assert len(result.pair_rows) == 5
+    items_file = summary["items_file"]
+    assert items_file["recorded_sha256"] is None
+    assert items_file["match"] is None
+    assert items_file["passages_verified"] is False
+    assert items_file["current_sha256"]
+    written = json.loads((result.out_dir / JUDGE_SUMMARY_FILENAME).read_text())
+    assert written == summary
+
+
+def test_a_weight_only_rubric_edit_makes_no_calls_and_rescores(
+    judging_run, fake_judge, use_rubrics
+) -> None:
+    run_dir = judging_run()
+    use_rubrics()
+    _, first, _ = _judge_and_write(run_dir, fake_judge())
+
+    def reweight(sections):
+        # The last pair criterion is answered "No" by the stand-in judge, so a
+        # heavier weight must lower every pair score.
+        list(sections.values())[-1]["criteria"][-1]["weight"] = 3.0
+
+    use_rubrics(pair=reweight)
+    judge = fake_judge()
+    _, second, _ = _judge_and_write(run_dir, judge)
+
+    # AC-025: scoring-only edits cost no judge call but change the written scores.
+    assert judge.calls == []
+    for before, after in zip(first.pair_rows, second.pair_rows, strict=True):
+        assert after["call_shas"] == before["call_shas"]
+        assert after["final_score"] < before["final_score"]
+        assert after["final_score"] == score_judgment(after)["final_score"]
+        last = [r for rows in after["sections"].values() for r in rows][-1]
+        assert last["weight"] == 3.0
+    assert [r["final_score"] for r in second.set_rows] == [
+        r["final_score"] for r in first.set_rows
+    ]
+
+
+def test_a_different_judge_model_rejudges_every_call_in_its_own_folder(
+    judging_run, fake_judge
+) -> None:
+    from phonics_benchmark.runner import _model_filename_key
+
+    run_dir = judging_run()
+    _, first, _ = _judge_and_write(run_dir, fake_judge())
+    first_files = _output_bytes(run_dir)
+    other = "provider/Judge Two"
+    judge = fake_judge()
+
+    _, second, summary = _judge_and_write(run_dir, judge, judge_model=other)
+
+    # AC-025: nothing is reused across judge models; each gets its own folder.
+    planned = sum(len(row["call_shas"]) for row in first.pair_rows + first.set_rows)
+    assert len(judge.calls) == planned
+    assert {model for _, model in judge.calls} == {other}
+    assert second.calls_reused == 0
+    assert second.out_dir.name == judge_model_key(other) == _model_filename_key(other)
+    assert second.out_dir != first.out_dir
+    assert summary["judge_model"] == other
+    assert {row["judge_model"] for row in second.pair_rows} == {other}
+    assert _output_bytes(run_dir) == first_files  # the first judge's files kept
+
+
+def test_criteria_and_sections_added_or_removed_in_a_rubric_change_the_rows(
+    judging_run, fake_judge, use_rubrics
+) -> None:
+    run_dir = judging_run()
+    removed = {}
+
+    def edit_pair(sections):
+        criteria = list(sections.values())[0]["criteria"]
+        removed["id"] = criteria.pop(1)["id"]
+        criteria.append(
+            {
+                "id": "pair_new_check",
+                "question": "Is the question short enough to say in one breath?",
+                "criterion_type": "positive",
+            }
+        )
+
+    def add_set_section(sections):
+        sections["ExtraSetChecks"] = {
+            "name": "Extra set checks",
+            "call_per": "question",
+            "criteria": [
+                {
+                    "id": "set_extra",
+                    "question": "Is every question about the passage?",
+                    "criterion_type": "positive",
+                }
+            ],
+        }
+
+    use_rubrics(pair=edit_pair, set=add_set_section)
+    judge = fake_judge(verdicts={"pair_new_check": "Yes", "set_extra": "Yes"})
+
+    inputs, result, _ = _judge_and_write(run_dir, judge)
+
+    # AC-018: the edited rubric files alone change the judgments and scores.
+    for row in result.pair_rows:
+        ids = [r["criterion_id"] for rows in row["sections"].values() for r in rows]
+        assert ids == _criteria(inputs.pair_rubric)
+        assert removed["id"] not in ids and ids[-1] == "pair_new_check"
+        assert row["final_score"] == score_judgment(row)["final_score"]
+    for row in result.set_rows:
+        assert list(row["sections"]) == list(inputs.set_rubric)
+        assert list(row["sections"])[-1] == "ExtraSetChecks"
+        assert row["section_scores"]["ExtraSetChecks"]["score"] == 100.0
+        assert row["section_weights"]["ExtraSetChecks"] == 1.0

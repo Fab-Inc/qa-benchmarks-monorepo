@@ -371,3 +371,253 @@ def test_results_dest_is_forwarded_to_the_run_config(
 
     assert result.exit_code == 0, result.output
     assert seen["config"].results_dest == dest
+
+
+# --- judge-pairs ------------------------------------------------------------------
+#
+# ``build_judge_llm`` is the command's one fdllm function; these tests replace it
+# with the ``FakeJudge`` stand-in, so no model setup, provider or network is used.
+
+JUDGE = "judge-x"
+
+
+@pytest.fixture()
+def judge_llm(monkeypatch, fake_judge):
+    """Replace the command's fdllm setup with a stand-in judge.
+
+    Returns a dict: ``judge`` is the stand-in to configure; ``setups`` records the
+    ``(judge_model, kwargs)`` of each setup call.
+    """
+    state = {"judge": fake_judge(), "setups": []}
+
+    def build(judge_model, **kwargs):
+        state["setups"].append((judge_model, kwargs))
+        return state["judge"]
+
+    monkeypatch.setattr(cmd, "build_judge_llm", build)
+    return state
+
+
+def _judge_args(run_dir: Path, *extra: str) -> list[str]:
+    return ["judge-pairs", "--run-dir", str(run_dir), "--judge-model", JUDGE, *extra]
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(root)): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
+    runner, judging_run, judge_llm
+) -> None:
+    run_dir = judging_run()
+
+    result = runner.invoke(app, _judge_args(run_dir, "--workers", "2"))
+
+    assert result.exit_code == 0, result.output
+    out = run_dir / "judgments" / JUDGE
+    summary = json.loads((out / "judge_summary.json").read_text(encoding="utf-8"))
+    pair_rows = [json.loads(line) for line in (out / "pair_judgments.jsonl").open()]
+    set_rows = [json.loads(line) for line in (out / "set_judgments.jsonl").open()]
+    # AC-007: the one judge model named on the command line, everywhere.
+    assert judge_llm["setups"][0][0] == JUDGE
+    assert {row["judge_model"] for row in pair_rows + set_rows} == {JUDGE}
+    assert summary["judge_model"] == JUDGE
+    # AC-016: counts and means per generation model; nothing combined or ranked.
+    assert list(summary) == [
+        "run_id", "judge_model", "rubrics", "items_file", "passage_missing", "models",
+    ]  # fmt: skip
+    assert summary["run_id"] == "jrun"
+    assert summary["passage_missing"] == ["gone-1"]
+    assert list(summary["models"]) == ["m-a", "m-b"]
+    pair_scores = [row["final_score"] for row in pair_rows]
+    set_scores = [row["final_score"] for row in set_rows]
+    assert summary["models"]["m-a"] == {
+        "pairs_judged": 5,
+        "sets_judged": 2,
+        "pair_judgments_with_failed_sections": 0,
+        "set_judgments_with_failed_sections": 0,
+        "not_judged_by_status": {},
+        "passage_missing": {"pairs": 0, "responses": 0},
+        "mean_pair_score": sum(pair_scores) / 5,
+        "pairs_scored": 5,
+        "mean_set_score": sum(set_scores) / 2,
+        "sets_scored": 2,
+    }
+    # AC-009: zero-pair responses are counted by status, never judged.
+    assert summary["models"]["m-b"] == {
+        "pairs_judged": 0,
+        "sets_judged": 0,
+        "pair_judgments_with_failed_sections": 0,
+        "set_judgments_with_failed_sections": 0,
+        "not_judged_by_status": {"call_error": 1, "parse_failed": 1},
+        "passage_missing": {"pairs": 3, "responses": 1},
+        "mean_pair_score": None,
+        "pairs_scored": 0,
+        "mean_set_score": None,
+        "sets_scored": 0,
+    }
+    assert not [row for row in pair_rows + set_rows if row["model"] == "m-b"]
+    assert "Run: jrun, judge model: judge-x" in result.output
+    assert "0 reused" in result.output and "0 failed" in result.output
+    assert "no passage in the items file for gone-1" in result.output
+    assert "  m-a: 5 pair(s) judged (0 with failed sections)" in result.output
+    assert "m-b: 0 pair(s) judged" in result.output
+    assert "not judged: call_error=1, parse_failed=1" in result.output
+    assert "WARNING: passages not verified" not in result.output
+
+
+def test_judge_pairs_writes_only_under_judgments_and_keeps_the_run_files(
+    runner, judging_run, judge_llm
+) -> None:
+    run_dir = judging_run()
+    before = _tree_bytes(run_dir)
+
+    result = runner.invoke(app, _judge_args(run_dir))
+
+    assert result.exit_code == 0, result.output
+    after = _tree_bytes(run_dir)
+    # AC-012: responses/, pairs.jsonl, response_status.jsonl,
+    # extraction_summary.json, config.json and log.json are byte-identical.
+    assert {k: v for k, v in after.items() if not k.startswith("judgments")} == before
+    assert sorted(k for k in after if k.startswith("judgments")) == [
+        str(Path("judgments", JUDGE, name))
+        for name in (
+            "judge_calls.jsonl",
+            "judge_summary.json",
+            "pair_judgments.jsonl",
+            "set_judgments.jsonl",
+        )
+    ]
+
+
+def test_judge_pairs_exits_zero_and_counts_judge_calls_that_failed(
+    runner, judging_run, judge_llm, no_retry_sleep
+) -> None:
+    run_dir = judging_run()
+    judge_llm["judge"].fail = {"set_coverage"}
+
+    result = runner.invoke(app, _judge_args(run_dir))
+
+    # AC-010: failed judge calls do not stop the run or fail the command.
+    assert result.exit_code == 0, result.output
+    assert "2 failed" in result.output
+    assert "2 set(s) judged (2 with failed sections), mean set score n/a" in (
+        result.output
+    )
+
+
+def test_judge_pairs_on_a_run_without_pairs_jsonl_is_a_readable_error(
+    runner, judging_run, judge_llm
+) -> None:
+    run_dir = judging_run()
+    (run_dir / "pairs.jsonl").unlink()
+
+    result = runner.invoke(app, _judge_args(run_dir))
+
+    # AC-011: names the file and problem, non-zero exit, no traceback.
+    assert result.exit_code == 1
+    assert "ERROR: Cannot read" in result.output
+    assert str(run_dir / "pairs.jsonl") in result.output
+    assert "Traceback" not in result.output
+    assert judge_llm["setups"] == []
+
+
+def test_judge_pairs_stops_before_any_judge_call_when_the_items_file_changed(
+    runner, judging_run, judge_llm
+) -> None:
+    run_dir = judging_run()
+    items = Path(
+        json.loads((run_dir / "config.json").read_text())["resolved_config"][
+            "items_path"
+        ]
+    )
+    # A valid items file whose passage was edited after the run.
+    edited = items.read_text(encoding="utf-8").replace("Pili aliona", "Pili aliuza")
+    items.write_text(edited, encoding="utf-8")
+
+    result = runner.invoke(app, _judge_args(run_dir))
+
+    # AC-008: stops and says why, before model setup, a judge call or any write.
+    assert result.exit_code == 1
+    assert "has changed since the run" in result.output
+    assert judge_llm["setups"] == []
+    assert judge_llm["judge"].calls == []
+    assert not (run_dir / "judgments").exists()
+
+
+def test_build_judge_llm_sets_up_fdllm_and_forwards_judge_calls(
+    monkeypatch, tmp_path
+) -> None:
+    calls = []
+    monkeypatch.setattr(
+        cmd, "download_default_custom_models", lambda: calls.append(("download",))
+    )
+    monkeypatch.setattr(cmd, "_load_environment", lambda p: calls.append(("env", p)))
+    monkeypatch.setattr(
+        cmd, "_register_custom_models", lambda p: calls.append(("register", p))
+    )
+    monkeypatch.setattr(
+        cmd, "validate_registered_models", lambda m: calls.append(("validate", m))
+    )
+    record = {"response_text": "{}", "tokens_used": 3}
+
+    def fake_call_llm(prompt, model, **kwargs):
+        calls.append(("call_llm", prompt, model, kwargs))
+        return record
+
+    monkeypatch.setattr(cmd, "call_llm", fake_call_llm)
+    env, models = tmp_path / "x.env", tmp_path / "models.yaml"
+
+    llm = cmd.build_judge_llm(
+        JUDGE, env_path=env, custom_models_path=models, skip_models_download=False
+    )
+
+    assert calls == [
+        ("download",),
+        ("env", env),
+        ("register", models),
+        ("validate", [JUDGE]),
+    ]
+    schema = object()
+    assert llm("Judge this.", model=JUDGE, max_tokens=99, response_schema=schema) is (
+        record
+    )
+    assert calls[-1] == (
+        "call_llm",
+        "Judge this.",
+        JUDGE,
+        {
+            "system_prompt": None,
+            "max_tokens": 99,
+            "should_log": False,
+            "response_schema": schema,
+        },
+    )
+
+
+def test_judge_pairs_with_an_unregistered_judge_model_exits_one_and_writes_nothing(
+    runner, judging_run, models_file, tmp_path
+) -> None:
+    run_dir = judging_run()
+    env = tmp_path / "empty.env"
+    env.write_text("", encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        _judge_args(
+            run_dir,
+            "--skip-models-download",
+            "--custom-models-path",
+            str(models_file),
+            "--env-path",
+            str(env),
+        ),
+    )
+
+    assert result.exit_code == 1
+    assert "not registered with FDLLM: judge-x" in result.output
+    assert not (run_dir / "judgments").exists()

@@ -40,9 +40,6 @@ def _mean_score(rows: list[dict[str, Any]]) -> tuple[float | None, int]:
     """Mean ``final_score`` over judgments with no failed sections and a score.
 
     Returns ``(mean, count)``; the mean is None when no judgment qualifies.
-
-    TODO: Confirm whether and how we want to aggregate scores across different
-    types of judgments (pair vs set) or failed sections.
     """
     scores = [
         row["final_score"]
