@@ -195,6 +195,52 @@ def test_a_response_on_two_status_rows_is_an_error_naming_both_lines(
     assert repr(first["benchmark_item_id"]) in message
 
 
+def test_extracted_pairs_disagreeing_with_pairs_jsonl_is_an_error(
+    judging_run,
+) -> None:
+    run_dir = judging_run()
+    status_path = run_dir / "response_status.jsonl"
+    lines = status_path.read_text(encoding="utf-8").splitlines()
+    row = json.loads(lines[0])
+    key = (row["model"], row["benchmark_item_id"])
+    # Bump extracted_pairs past the real pair count.
+    row["extracted_pairs"] = row["extracted_pairs"] + 5
+    lines[0] = json.dumps(row)
+    status_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    with pytest.raises(JudgingError) as excinfo:
+        load_judging_inputs(run_dir)
+
+    message = str(excinfo.value)
+    assert repr(key[0]) in message and repr(key[1]) in message
+    assert "extracted_pairs" in message
+    assert "pairs.jsonl" in message
+
+
+def test_pair_rows_without_a_status_row_are_an_error(judging_run) -> None:
+    run_dir = judging_run()
+    status_path = run_dir / "response_status.jsonl"
+    pairs_path = run_dir / "pairs.jsonl"
+    # Drop every status row for m-a/en-1 but leave its pair rows in pairs.jsonl.
+    kept = [
+        line
+        for line in status_path.read_text(encoding="utf-8").splitlines()
+        if not (
+            (row := json.loads(line))["model"] == "m-a"
+            and row["benchmark_item_id"] == "en-1"
+        )
+    ]
+    status_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+
+    with pytest.raises(JudgingError) as excinfo:
+        load_judging_inputs(run_dir)
+
+    message = str(excinfo.value)
+    assert str(pairs_path) in message
+    assert "'m-a'" in message and "'en-1'" in message
+    assert "no row in response_status.jsonl" in message
+
+
 # --- plans -----------------------------------------------------------------------
 
 
@@ -273,10 +319,26 @@ def test_pairs_whose_passage_is_missing_are_set_aside_not_planned(
 
 def test_a_repeated_pair_index_within_a_response_is_an_error(judging_run) -> None:
     run_dir = judging_run()
-    path = run_dir / "pairs.jsonl"
-    first = path.read_text(encoding="utf-8").splitlines()[0]
-    with path.open("a", encoding="utf-8") as f:
+    pairs_path = run_dir / "pairs.jsonl"
+    first = pairs_path.read_text(encoding="utf-8").splitlines()[0]
+    first_row = json.loads(first)
+    with pairs_path.open("a", encoding="utf-8") as f:
         f.write(first + "\n")
+    # Keep response_status.jsonl's extracted_pairs count in sync with pairs.jsonl so
+    # that load_judging_inputs' count check passes and the plans-level pair_index
+    # duplicate check is what rejects the run.
+    status_path = run_dir / "response_status.jsonl"
+    status_lines = status_path.read_text(encoding="utf-8").splitlines()
+    for i, line in enumerate(status_lines):
+        row = json.loads(line)
+        if (
+            row["model"] == first_row["model"]
+            and row["benchmark_item_id"] == first_row["benchmark_item_id"]
+        ):
+            row["extracted_pairs"] += 1
+            status_lines[i] = json.dumps(row)
+            break
+    status_path.write_text("\n".join(status_lines) + "\n", encoding="utf-8")
     inputs = load_judging_inputs(run_dir)
 
     with pytest.raises(JudgingError, match=r"'m-a', item 'en-1' repeats a pair_index"):

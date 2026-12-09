@@ -1,6 +1,7 @@
 """Read and validate a run's judging inputs: run files, items file and rubrics."""
 
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -107,6 +108,50 @@ def _read_statuses(path: Path) -> list[dict[str, Any]]:
     return statuses
 
 
+def _check_pair_status_consistency(
+    pairs: list[dict[str, Any]],
+    statuses: list[dict[str, Any]],
+    pairs_path: Path,
+    status_path: Path,
+) -> None:
+    """Fail if ``extracted_pairs`` disagrees with the rows actually in ``pairs.jsonl``.
+
+    ``extract-pairs`` writes ``extracted_pairs = len(pairs)`` per response, so a
+    disagreement means one of the two files is stale and the benchmark score would
+    silently classify responses by the status file without using the real pairs.
+    """
+    counts: Counter[tuple[str, str]] = Counter()
+    for pair in pairs:
+        counts[(str(pair["model"]), str(pair["benchmark_item_id"]))] += 1
+
+    status_keys: set[tuple[str, str]] = set()
+    for status in statuses:
+        key = (str(status["model"]), str(status["benchmark_item_id"]))
+        status_keys.add(key)
+        try:
+            recorded = int(status["extracted_pairs"])
+        except (TypeError, ValueError) as exc:
+            raise JudgingError(
+                f"{status_path}: model {key[0]!r}, item {key[1]!r} has non-integer "
+                f"extracted_pairs {status['extracted_pairs']!r}"
+            ) from exc
+        actual = counts.get(key, 0)
+        if recorded != actual:
+            raise JudgingError(
+                f"{status_path}: model {key[0]!r}, item {key[1]!r} records "
+                f"extracted_pairs={recorded} but {pairs_path.name} has {actual} "
+                "pair row(s) with that key"
+            )
+
+    orphans = sorted(set(counts) - status_keys)
+    if orphans:
+        model, item = orphans[0]
+        raise JudgingError(
+            f"{pairs_path}: model {model!r}, item {item!r} has pair row(s) but no "
+            f"row in {status_path.name}"
+        )
+
+
 def _load_passages(
     run_dir: Path, items_path: Path | None
 ) -> tuple[dict[str, str], dict[str, Any]]:
@@ -190,11 +235,11 @@ def load_judging_inputs(run_dir: Path, items_path: Path | None = None) -> Judgin
 
     Raises ``JudgingError`` on any unreadable input or an items-file hash mismatch.
     """
-    pairs = _read_rows(
-        path=run_dir / PAIRS_FILENAME, required_fields=PAIR_REQUIRED_FIELDS
-    )
-
-    statuses = _read_statuses(run_dir / RESPONSE_STATUS_FILENAME)
+    pairs_path = run_dir / PAIRS_FILENAME
+    status_path = run_dir / RESPONSE_STATUS_FILENAME
+    pairs = _read_rows(path=pairs_path, required_fields=PAIR_REQUIRED_FIELDS)
+    statuses = _read_statuses(status_path)
+    _check_pair_status_consistency(pairs, statuses, pairs_path, status_path)
 
     passages, items_check = _load_passages(run_dir, items_path)
 
