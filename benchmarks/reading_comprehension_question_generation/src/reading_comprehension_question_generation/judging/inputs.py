@@ -134,9 +134,7 @@ def _check_single_run_id(
         )
 
 
-def _check_response_homogeneity(
-    pairs: list[dict[str, Any]], pairs_path: Path
-) -> None:
+def _check_response_homogeneity(pairs: list[dict[str, Any]], pairs_path: Path) -> None:
     """Fail if a response's pairs disagree on ``run_id`` or ``text_id``.
 
     ``_judge_job`` takes these from the first pair of a response, so a silent
