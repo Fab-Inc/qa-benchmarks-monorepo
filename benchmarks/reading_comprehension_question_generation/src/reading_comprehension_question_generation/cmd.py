@@ -278,8 +278,9 @@ def extract_pairs_cmd(
         dir_okay=False,
         readable=True,
         help=(
-            "Items file for the hash check. Defaults to the path recorded in the "
-            "run's config.json. Only the check uses it."
+            "Items file that gives each response's grade (and so its pair range) and "
+            "is hash-checked against the run. Defaults to the path recorded in the "
+            "run's config.json."
         ),
     ),
 ) -> None:
@@ -298,10 +299,11 @@ def extract_pairs_cmd(
         typer.echo(f"ERROR: {e}", err=True)
         raise typer.Exit(1) from e
 
-    typer.echo(
-        f"Run: {summary['run_id']} "
-        f"(requested pairs per response: {summary['requested_pairs']})"
+    ranges = ", ".join(
+        f"grade {grade}: {r['min_pairs']}-{r['max_pairs']}"
+        for grade, r in summary["pair_ranges"].items()
     )
+    typer.echo(f"Run: {summary['run_id']} (pairs per response by grade; {ranges})")
     for model, counts in summary["models"].items():
         statuses = ", ".join(
             f"{k}={v}" for k, v in sorted(counts["status_counts"].items())

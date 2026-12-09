@@ -4,7 +4,6 @@ import json
 import re
 
 from reading_comprehension_question_generation.models import QAPair
-from reading_comprehension_question_generation.prompts import NUM_PAIRS
 
 # Parse statuses. A response that was never parsed because the call failed gets
 # CALL_ERROR in pairs.py, not here.
@@ -43,30 +42,42 @@ def _json_arrays(text: str) -> list[list]:
 
 
 def _valid_pair(element: object) -> QAPair | None:
-    """Return a pair if ``element`` is an object with non-empty text question/answer."""
+    """Return a pair if ``element`` has a text question and a list of text answers.
+
+    The rule is strict about ``answers``: it must be a non-empty list whose every entry
+    is a non-blank string. One bad entry (a number, null, blank string or nested list)
+    makes the whole element not a pair, so the list a model gave is never silently
+    changed. A bare-string ``answers`` is not wrapped into a list, and the old single
+    ``answer`` key is not read. Strings are trimmed and the order is kept.
+    """
     if not isinstance(element, dict):
         return None
-    question, answer = element.get("question"), element.get("answer")
-    if not isinstance(question, str) or not isinstance(answer, str):
+    question, answers = element.get("question"), element.get("answers")
+    if not isinstance(question, str) or not isinstance(answers, list) or not answers:
         return None
-    question, answer = question.strip(), answer.strip()
-    if not question or not answer:
+    if not all(isinstance(a, str) and a.strip() for a in answers):
         return None
-    return QAPair(question=question, answer=answer)
+    if not question.strip():
+        return None
+    return QAPair(question=question.strip(), answers=[a.strip() for a in answers])
 
 
-def parse_qa_pairs(response: str | None) -> tuple[list[QAPair], str]:
+def parse_qa_pairs(
+    response: str | None, min_pairs: int, max_pairs: int
+) -> tuple[list[QAPair], str]:
     """Extract the Q&A pairs from one raw model response.
 
     Returns the pairs and a status:
 
     - ``parse_failed``: no JSON array could be decoded (including an empty response);
     - ``no_pairs``: an array was found but none of its elements is a valid pair;
-    - ``count_mismatch``: the number of valid pairs differs from ``NUM_PAIRS``;
-    - ``ok``: exactly ``NUM_PAIRS`` valid pairs.
+    - ``count_mismatch``: the number of valid pairs is outside ``min_pairs`` to
+      ``max_pairs``, both inclusive (the range for the text's grade);
+    - ``ok``: the number of valid pairs is inside that range.
 
-    Elements that are not objects with non-empty string ``question`` and ``answer``
-    are dropped, extra keys are ignored, and nothing is guessed from free text. Pairs
+    Elements that are not objects with a non-empty string ``question`` and a non-empty
+    ``answers`` list of non-empty strings are dropped, extra keys are ignored, and
+    nothing is guessed from free text. Pairs
     are kept on a count mismatch so the mismatch can be inspected.
     """
     if not response or not response.strip():
@@ -82,5 +93,5 @@ def parse_qa_pairs(response: str | None) -> tuple[list[QAPair], str]:
     for array in reversed(arrays):
         pairs = [p for element in array if (p := _valid_pair(element)) is not None]
         if pairs:
-            return pairs, OK if len(pairs) == NUM_PAIRS else COUNT_MISMATCH
+            return pairs, OK if min_pairs <= len(pairs) <= max_pairs else COUNT_MISMATCH
     return [], NO_PAIRS

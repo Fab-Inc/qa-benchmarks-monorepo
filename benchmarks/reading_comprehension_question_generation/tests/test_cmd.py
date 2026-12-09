@@ -19,7 +19,7 @@ from reading_comprehension_question_generation.prompts import (
 )
 from typer.testing import CliRunner
 
-THREE = json.dumps([{"question": f"Q{i}?", "answer": f"A{i}"} for i in (1, 2, 3)])
+THREE = json.dumps([{"question": f"Q{i}?", "answers": [f"A{i}"]} for i in (1, 2, 3)])
 ITEMS = [
     {
         "benchmark_item_id": "en-1",
@@ -306,8 +306,10 @@ def test_no_option_or_config_key_changes_the_pair_count(
 
     assert result.exit_code == 0, result.output
     assert len(evaluator["prompts"]) == 2
-    for prompt in evaluator["prompts"]:
-        assert "exactly 3 question and answer pairs" in prompt
+    # The two items are grade 2 and grade 4, so the ranges come from the grades only.
+    grade_2, grade_4 = evaluator["prompts"]  # item order: en-1 (2), sw-1 (4)
+    assert "between 3 and 4 question and answer pairs" in grade_2
+    assert "between 4 and 6 question and answer pairs" in grade_4
 
 
 def test_extract_pairs_reports_parse_problems_and_still_exits_zero(

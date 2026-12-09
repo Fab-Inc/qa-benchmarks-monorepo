@@ -154,8 +154,11 @@ def write_run_dir() -> Callable[..., Path]:
     """Return a writer for a run folder holding raw response rows per model.
 
     The rows have the fields extraction reads (``run_id``, ``model``,
-    ``benchmark_item_id``, ``call_status``, ``output``). When ``items_path`` is given,
-    ``config.json`` records its path and SHA-256 in the shape the harness uses.
+    ``benchmark_item_id``, ``call_status``, ``output``). Extraction reads each item's
+    grade from the items file, so ``config.json`` always records one: the caller's
+    ``items_path`` and ``items_sha256`` when given, otherwise an items file written
+    into the run folder from ``grades`` (item id to grade; any id not listed gets
+    ``default_grade``).
     """
 
     def write(
@@ -165,6 +168,8 @@ def write_run_dir() -> Callable[..., Path]:
         run_id: str = "run-1",
         items_path: Path | None = None,
         items_sha256: str | None = None,
+        grades: dict[str, int] | None = None,
+        default_grade: int = 3,
     ) -> Path:
         run_dir = parent / run_id
         (run_dir / "responses").mkdir(parents=True)
@@ -183,11 +188,30 @@ def write_run_dir() -> Callable[..., Path]:
             (run_dir / "responses" / f"responses_{model}.jsonl").write_text(
                 "\n".join(lines) + "\n", encoding="utf-8"
             )
-        if items_path is not None:
-            resolved = {"items_path": str(items_path), "items_sha256": items_sha256}
-            (run_dir / "config.json").write_text(
-                json.dumps({"resolved_config": resolved}), encoding="utf-8"
+        if items_path is None:
+            ids = {
+                r["benchmark_item_id"] for rows in rows_by_model.values() for r in rows
+            }
+            items_path = run_dir / "items.jsonl"
+            items_path.write_text(
+                "".join(
+                    json.dumps(
+                        {
+                            "benchmark_item_id": item_id,
+                            "text_content": "A passage.",
+                            "language": "English",
+                            "grade": (grades or {}).get(item_id, default_grade),
+                        }
+                    )
+                    + "\n"
+                    for item_id in sorted(ids)
+                ),
+                encoding="utf-8",
             )
+        resolved = {"items_path": str(items_path), "items_sha256": items_sha256}
+        (run_dir / "config.json").write_text(
+            json.dumps({"resolved_config": resolved}), encoding="utf-8"
+        )
         return run_dir
 
     return write

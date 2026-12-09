@@ -1,10 +1,10 @@
 # Prompt templates for the rcqg benchmark, rendered with str.format().
 #
-# question_generation uses exactly four placeholders: {text} (the passage), {language}
+# question_generation uses exactly five placeholders: {text} (the passage), {language}
 # (the language name, such as English, that the questions and answers are written in),
-# {grade} (the grade the passage is for, as a plain number) and {num_pairs} (how many
-# question and answer pairs to ask for; the fixed constant NUM_PAIRS in prompts.py). No
-# other field may reach the prompt.
+# {grade} (the grade the passage is for, as a plain number), and {min_pairs} and
+# {max_pairs} (the inclusive range of question and answer pairs to ask for, looked up
+# from the grade by pair_range in prompts.py). No other field may reach the prompt.
 # Literal braces are written doubled ({{ and }}) so str.format leaves them alone; braces
 # inside the passage itself are safe because the passage is substituted as a value and
 # is not parsed again.
@@ -14,20 +14,31 @@
 question_generation: |-
   CONTEXT
   You are helping a teacher check whether early primary learners understand what they
-  read. Read the passage below and write reading comprehension questions about it,
-  each with its correct answer.
+  have read. The child reads the passage below. Afterwards the teacher asks the
+  questions out loud and the child answers out loud, in their own words.
 
   TASK
-  Write exactly {num_pairs} question and answer pairs about the passage.
-  The passage is in {language} and is for grade {grade} learners; write the questions and the answers in {language}.
+  Write between {min_pairs} and {max_pairs} question and answer pairs about the passage.
+  The passage is in {language} and is for grade {grade} learners; write the questions
+  and the answers in {language}.
+
+  QUESTION RULES
+
+  - Write each question so it sounds natural when spoken aloud: short, plain words a grade {grade} child knows, one idea per question.
+  - Each question must make sense on its own. Do not refer to paragraphs, lines or parts of the text such as "in the first paragraph" or "the text says".
+  - Do not use first-person wording ("I", "we", "my"). If the passage is told in the first person, refer to the speaker as the author or the person telling the story.
+
+  ANSWER KEY
+
+  - For each question, give the correct answer as a child might say it aloud, using only what the passage states or clearly supports. Most questions need only one answer. Add another only if it is a different answer the passage clearly supports.
 
   OUTPUT FORMAT
-  Return only a JSON array with exactly {num_pairs} objects, and nothing before or
-  after it. Each object has two string keys, "question" and "answer", like this:
+  Return only a JSON array with between {min_pairs} and {max_pairs} objects, and nothing before or after it. Each object has a "question" string and an "answers" array of one or more strings, like this:
   [
-    {{"question": "...", "answer": "..."}},
-    {{"question": "...", "answer": "..."}}
+    {{"question": "...", "answers": ["...", "..."]}},
+    {{"question": "...", "answers": ["...", "..."]}}
   ]
 
   PASSAGE
+
   {text}
