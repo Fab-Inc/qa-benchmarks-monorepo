@@ -214,10 +214,12 @@ def build_judge_summary(result: JudgingResult, inputs: JudgingInputs) -> dict[st
     responses all had zero pairs still appears. Models are keyed in name order and
     nothing ranks them.
     """
-    run_ids = [row["run_id"] for row in inputs.statuses + inputs.pairs]
-    models = sorted({str(row["model"]) for row in inputs.statuses + inputs.pairs})
+    # load_judging_inputs guarantees pairs.jsonl and response_status.jsonl share
+    # one run_id, so any row's value stands for the whole run.
+    rows = inputs.statuses + inputs.pairs
+    models = sorted({str(row["model"]) for row in rows})
     return {
-        "run_id": run_ids[0] if run_ids else None,
+        "run_id": rows[0]["run_id"] if rows else None,
         "judge_model": result.judge_model,
         "rubrics": inputs.rubrics,
         "items_file": inputs.items_check,

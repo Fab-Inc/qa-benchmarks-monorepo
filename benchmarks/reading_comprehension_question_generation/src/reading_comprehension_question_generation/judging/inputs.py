@@ -108,6 +108,32 @@ def _read_statuses(path: Path) -> list[dict[str, Any]]:
     return statuses
 
 
+def _check_single_run_id(
+    pairs: list[dict[str, Any]],
+    statuses: list[dict[str, Any]],
+    pairs_path: Path,
+    status_path: Path,
+) -> None:
+    """Fail if ``pairs.jsonl`` and ``response_status.jsonl`` carry more than one
+    ``run_id``.
+
+    The summary reports one ``run_id`` for the run; without this check it would
+    silently pick whichever row sorted first.
+    """
+    run_ids: set[tuple[str, str]] = set()
+    for row in pairs:
+        run_ids.add((str(pairs_path), str(row["run_id"])))
+    for row in statuses:
+        run_ids.add((str(status_path), str(row["run_id"])))
+    unique = {rid for _, rid in run_ids}
+    if len(unique) > 1:
+        shown = ", ".join(repr(r) for r in sorted(unique))
+        raise JudgingError(
+            f"{pairs_path.parent}: pairs.jsonl and response_status.jsonl hold more "
+            f"than one run_id ({shown})"
+        )
+
+
 def _check_response_homogeneity(
     pairs: list[dict[str, Any]], pairs_path: Path
 ) -> None:
@@ -273,6 +299,7 @@ def load_judging_inputs(
     statuses = _read_statuses(status_path)
     _check_pair_status_consistency(pairs, statuses, pairs_path, status_path)
     _check_response_homogeneity(pairs, pairs_path)
+    _check_single_run_id(pairs, statuses, pairs_path, status_path)
 
     passages, items_check = _load_passages(run_dir, items_path)
 

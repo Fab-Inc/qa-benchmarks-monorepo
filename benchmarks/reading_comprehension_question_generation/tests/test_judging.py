@@ -250,6 +250,25 @@ def test_extracted_pairs_disagreeing_with_pairs_jsonl_is_an_error(
     assert "pairs.jsonl" in message
 
 
+def test_pairs_jsonl_and_status_disagreeing_on_run_id_is_an_error(
+    judging_run,
+) -> None:
+    run_dir = judging_run()
+    status_path = run_dir / "response_status.jsonl"
+    lines = status_path.read_text(encoding="utf-8").splitlines()
+    row = json.loads(lines[0])
+    row["run_id"] = row["run_id"] + "-other"
+    lines[0] = json.dumps(row)
+    status_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    with pytest.raises(JudgingError) as excinfo:
+        load_judging_inputs(run_dir)
+
+    message = str(excinfo.value)
+    assert "run_id" in message
+    assert repr(row["run_id"]) in message
+
+
 def test_pairs_of_one_response_disagreeing_on_text_id_is_an_error(
     judging_run,
 ) -> None:
