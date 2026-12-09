@@ -9,18 +9,8 @@ PositiveInt = Annotated[int, Field(strict=True, gt=0)]
 
 
 class TextRecord(BaseModel):
-    """One passage and its metadata, as entered in the workbook's ``Texts`` sheet.
-
-    Only ``text_id``, ``text_content``, ``language_iso_code`` and ``grade`` drive the
-    pipeline, so only they are required. ``grade`` is a positive whole number (ingestion
-    parses it from the workbook cell). The other eleven fields are descriptive metadata
-    kept for later analysis. They are stored exactly as typed (trimmed strings, or
-    ``None`` when blank, including the count-like ``word_count`` and ``page_count``) and
-    no processing step reads them. Field order follows the workbook columns.
-
-    Any other workbook column is ignored. That includes the template's
-    ``existing_comprehension_questions`` and ``notes`` columns, which are not carried
-    for now because they may need preprocessing.
+    """
+    One passage and its metadata, as entered in the workbook's ``Texts`` sheet.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -43,15 +33,8 @@ class TextRecord(BaseModel):
 
 
 class BenchmarkItem(BaseModel):
-    """One benchmark item, the minimal input a run needs.
-
-    An item is a four-field projection of a text record: ``benchmark_item_id`` (the
-    text's ``text_id``), ``text_content``, ``language`` (the language name that goes
-    into the prompt) and ``grade`` (the record's whole-number grade, unchanged). The
-    shared run harness needs the ``benchmark_item_id`` key, which text records do not
-    have. Other descriptive metadata is not copied onto items; it stays in
-    ``texts.jsonl`` and is joined back by ``text_id`` for analysis. The prompt is
-    rendered from the item at run time, so items hold no prompt.
+    """
+    One benchmark item, the minimal input a run needs.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -63,9 +46,13 @@ class BenchmarkItem(BaseModel):
 
 
 class QAPair(BaseModel):
-    """One question and its answer, as extracted from a model response."""
+    """One question and its answers, as extracted from a model response.
+
+    ``answers`` is the list of correct answers the model gave, in its order. It holds
+    one or more non-empty strings; extraction keeps it as a list and never joins it.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     question: NonEmptyStr
-    answer: NonEmptyStr
+    answers: Annotated[list[NonEmptyStr], Field(min_length=1)]

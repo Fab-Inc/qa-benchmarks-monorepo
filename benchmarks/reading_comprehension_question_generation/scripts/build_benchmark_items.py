@@ -10,9 +10,11 @@ order, with exactly four keys:
 - ``language``: the language name used in the prompt, mapped from the text's
   ``language_iso_code`` (``en`` to English, ``sw`` to Kiswahili; any other code is
   written as typed).
-- ``grade``: the text's grade.
+- ``grade``: the text's grade, an integer from 1 to 4.
 
-No other descriptive metadata is copied onto items; analysis joins back to
+Only grades 1 to 4 have a pair range (``PAIR_RANGES``), so a record with any other grade
+fails the build, naming its ``text_id`` and grade; ingestion itself accepts any positive
+whole number. No other descriptive metadata is copied onto items; analysis joins back to
 ``texts.jsonl`` by ``text_id``. Every text becomes an item: this script filters nothing.
 It is also where any future filtering would be added. The prompt is not built here; it
 is rendered at run time.
@@ -33,6 +35,7 @@ from reading_comprehension_question_generation.models import (
     BenchmarkItem,
     TextRecord,
 )
+from reading_comprehension_question_generation.prompts import PAIR_RANGES
 
 DEFAULT_DATA_ROOT = Path(__file__).resolve().parents[1] / "data"
 
@@ -104,8 +107,27 @@ def read_text_records(texts_path: Path) -> list[TextRecord]:
     return records
 
 
+def check_grades(records: list[TextRecord]) -> None:
+    """Fail naming every record whose grade has no pair range (not 1 to 4).
+
+    Uses the package's ``PAIR_RANGES`` so the supported grades cannot drift from the
+    prompt and extraction. All offenders are reported together.
+    """
+    offenders = [r for r in records if r.grade not in PAIR_RANGES]
+    if offenders:
+        supported = ", ".join(str(g) for g in PAIR_RANGES)
+        listed = "; ".join(f"text_id '{r.text_id}' grade {r.grade}" for r in offenders)
+        raise ItemBuildError(
+            f"Grade must be one of {supported} to build items; unsupported: {listed}"
+        )
+
+
 def build_items(records: list[TextRecord]) -> list[BenchmarkItem]:
-    """Project every text record onto a benchmark item; nothing is excluded."""
+    """Project every text record onto a benchmark item, after the grade check.
+
+    No record is excluded by its metadata; a grade outside 1 to 4 fails the build.
+    """
+    check_grades(records)
     return [
         BenchmarkItem(
             benchmark_item_id=record.text_id,

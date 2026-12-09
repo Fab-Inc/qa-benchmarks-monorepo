@@ -72,7 +72,7 @@ data/<language>/
 `templates/`**, and run outputs are ignored too. Passages are not published from this
 repository.
 
-## The prompt and the fixed pair count
+## The prompt and the pair range
 
 The prompt template is `question_generation` in
 `src/reading_comprehension_question_generation/prompts.yaml`. It is rendered at run time
@@ -81,14 +81,32 @@ saved in every result row. Editing the template changes the prompt and so the ca
 identity: earlier cached responses are not reused for the new prompt. Use
 `--prompt-name` to pick another template key.
 
-The prompt opens with a short context paragraph (a teacher checking whether early
-primary learners understand what they read), then one sentence that states the passage's
-language and grade and asks for the questions and answers to be written in that
-language, then the output format. It asks for **exactly 3** pairs, returned as a JSON
-array of objects with `question` and `answer` keys. Three is a single constant
-(`NUM_PAIRS` in `prompts.py`). It is not configurable per run or per text, and no config
-key or option sets it. Extraction compares each response against the same constant.
-Making the count configurable per text is a decision to revisit.
+The prompt explains the use (a child reads the passage, then a teacher asks the
+questions aloud and the child answers aloud in their own words). It then asks for a
+number of pairs **between a minimum and a maximum** that depend on the text's grade, in
+a task sentence that also states the passage's language and grade and asks for the
+questions and answers to be written in that language. Three question rules follow: each
+question sounds natural when spoken, in plain words a child of that grade knows, with
+one idea; makes sense on its own without pointing to parts of the text and avoids
+first-person wording. A short note says `answers` holds the correct answer as a child
+might say it aloud, usually one or two entries. The output format is a JSON array of
+objects, each with a `question` string and an `answers` array of one or more strings,
+with nothing before or after it. The bounds are inclusive:
+
+| Grade | Pairs asked for |
+| ----- | --------------- |
+| 1     | 2 to 3          |
+| 2     | 3 to 4          |
+| 3     | 3 to 5          |
+| 4     | 4 to 6          |
+
+The table is `PAIR_RANGES` in `prompts.py`. It is the only place a range is set: the
+prompt, the item-building check, the parser, and extraction all read it. No run config
+key or command-line option changes it, and changing a range is a code change that also
+changes the prompt, so earlier cached responses are not reused. Only grades 1 to 4 have
+a range. Ingestion accepts any positive whole number, but `build_benchmark_items.py`
+fails on a text with another grade, naming its `text_id` and grade, and writes no items
+file.
 
 ## Running
 
@@ -129,24 +147,35 @@ phonics ones, unchanged.
 `extract-pairs` reads a run's raw responses and writes three files into the run folder
 (reruns overwrite them). It takes `--run-id` with `--output-dir`, or `--run-dir`.
 
-| File                      | Contents                                                                                     |
-| ------------------------- | -------------------------------------------------------------------------------------------- |
-| `pairs.jsonl`             | one row per extracted pair: model, `text_id`, `pair_index`, `question`, `answer`, status     |
-| `response_status.jsonl`   | one row per response: `call_status`, `parse_status`, requested and extracted pair counts     |
-| `extraction_summary.json` | per model: responses, total pairs, counts by status, and whether the items file is unchanged |
+| File                      | Contents                                                                                                                                                                 |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `pairs.jsonl`             | one row per extracted pair: model, `text_id`, `pair_index`, `question`, `answers` (a list), status, and the `min_pairs` and `max_pairs` the response was checked against |
+| `response_status.jsonl`   | one row per response: `call_status`, `parse_status`, `min_pairs`, `max_pairs`, and the extracted pair count                                                              |
+| `extraction_summary.json` | the grade-to-range table, then per model: responses, total pairs, counts by status; and whether the items file is unchanged                                              |
+
+Response rows do not record the grade, so extraction reads it from the items file: the
+path recorded in the run's `config.json`, or `--items-path` (needed when the run used a
+`gs://` path or the file has moved). It fails, naming the items and grades and writing
+nothing, if that file is missing, lacks a response's item, or has a grade outside 1 to
+4\. Extraction uses the items file as it is now, so rebuilding it with different grades
+after a run changes the ranges used; the hash warning flags a rebuilt file.
 
 The parser takes the last JSON array in the response that holds at least one valid pair.
 It skips code fences, preamble, and trailing text, and removes `<think>` blocks. A valid
-pair is an object with non-empty string `question` and `answer`. Each response gets one
-status:
+pair is an object with a non-blank string `question` and an `answers` list of one or
+more non-blank strings. The check is strict: if one entry in `answers` is blank or not a
+string, the whole element is not a pair, and the parser never drops an entry or rewrites
+the list. A bare string in `answers`, a missing or empty list, or a response in the old
+single `answer` form gives no pair. In `pairs.jsonl`, `answers` stays a JSON array and
+is never joined into one string. Each response gets one status:
 
-| `parse_status`   | Meaning                                                                    |
-| ---------------- | -------------------------------------------------------------------------- |
-| `ok`             | exactly 3 valid pairs                                                      |
-| `count_mismatch` | a different number of valid pairs; the pairs are kept and flagged, not cut |
-| `no_pairs`       | an array was found but none of its elements is a valid pair                |
-| `parse_failed`   | no JSON array could be read (including an empty response)                  |
-| `call_error`     | the model call failed, so there was nothing to parse                       |
+| `parse_status`   | Meaning                                                                   |
+| ---------------- | ------------------------------------------------------------------------- |
+| `ok`             | the number of valid pairs is within the grade's range                     |
+| `count_mismatch` | the number is outside that range; the pairs are kept and flagged, not cut |
+| `no_pairs`       | an array was found but none of its elements is a valid pair               |
+| `parse_failed`   | no JSON array could be read (including an empty response)                 |
+| `call_error`     | the model call failed, so there was nothing to parse                      |
 
 Parse problems are reported, not fatal: `extract-pairs` prints per-model counts and
 exits 0. Nothing retries a bad response or decides what to do with a flagged one; that
@@ -168,5 +197,24 @@ uv run rcqg run-generation --language english --models <model-name> \
 uv run rcqg extract-pairs --run-id smoke --output-dir outputs
 ```
 
-A good result is `ok=1` and `3 pair(s)` for the model in the last command's output; open
-`outputs/smoke/pairs.jsonl` to read the pairs.
+A good result is `ok=1` for the model in the last command's output, with a pair count
+inside the range for the text's grade (see the table above); open
+`outputs/smoke/pairs.jsonl` to read the pairs. A `count_mismatch` or parse status is
+reported, not an error.
+
+### Opt-in test with a real model
+
+`tests/test_smoke_integration.py` runs the same path with one real model. It is marked
+`integration` and never runs in CI: it skips unless `RCQG_SMOKE_MODEL` names the model
+to call. It reads the first workbook in `data/english/raw/`, or the file named by
+`RCQG_SMOKE_WORKBOOK`, and the API key from the repo-root `.env`, or the file named by
+`RCQG_SMOKE_ENV_PATH`. It writes only into a temporary folder, so your local data is
+untouched. The run needs network access and makes one call per text in the workbook.
+
+```bash
+RCQG_SMOKE_MODEL=<model-name> uv run pytest -m integration \
+    benchmarks/reading_comprehension_question_generation/tests/test_smoke_integration.py
+```
+
+It passes when every response is `ok` with a count inside its grade's range, or carries
+an explicit failure status.

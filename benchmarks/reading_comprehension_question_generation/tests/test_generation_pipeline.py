@@ -16,7 +16,7 @@ from reading_comprehension_question_generation.prompts import (
     prompt_for_item,
 )
 
-THREE = json.dumps([{"question": f"Q{i}?", "answer": f"A{i}"} for i in (1, 2, 3)])
+THREE = json.dumps([{"question": f"Q{i}?", "answers": [f"A{i}"]} for i in (1, 2, 3)])
 
 
 def test_one_text_one_model_goes_from_workbook_to_three_pairs(

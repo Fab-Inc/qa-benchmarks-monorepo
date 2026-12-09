@@ -1,8 +1,9 @@
 import inspect
 
+import pytest
 from reading_comprehension_question_generation.prompts import (
     DEFAULT_PROMPT_NAME,
-    NUM_PAIRS,
+    UnsupportedGradeError,
     build_generation_prompt,
     prompt_for_item,
 )
@@ -14,29 +15,36 @@ def test_prompt_holds_the_passage_language_grade_and_a_json_array_instruction() 
     prompt = build_generation_prompt(DEFAULT_PROMPT_NAME, passage, "English", 3)
 
     assert prompt.endswith(passage)
-    assert "helping a teacher check whether early primary learners" in prompt
+    flat = " ".join(prompt.split())  # line breaks in the template do not matter
+    # The use: the child reads, then the teacher asks aloud and the child answers aloud.
+    assert "helping a teacher check whether early primary learners" in flat
+    assert "asks the questions out loud and the child answers out loud" in flat
     # One sentence states the language and the grade (as the number 3) and asks for
     # the questions and answers in that language; no separate Language/Grade lines.
     assert (
         "The passage is in English and is for grade 3 learners; "
-        "write the questions and the answers in English." in prompt
+        "write the questions and the answers in English." in flat
     )
+    # Question rules (spoken, stands alone, no first person) and the answer key.
+    assert "sounds natural when spoken aloud" in flat
+    assert "Each question must make sense on its own" in flat
+    assert "Do not use first-person wording" in flat
+    assert "correct answer as a child might say it aloud" in flat
     assert not [
         ln for ln in prompt.splitlines() if ln.startswith(("Language", "Grade"))
     ]
-    for bullet in ("answerable", "short and clear", "repeat"):
-        assert bullet not in prompt
     assert "JSON array" in prompt
-    assert '{"question": "...", "answer": "..."}' in prompt
+    assert '{"question": "...", "answers": ["...", "..."]}' in prompt
+    assert '"answer":' not in prompt  # the old single-answer shape is gone
 
 
 def test_prompt_renders_a_kiswahili_passage_in_the_item_language() -> None:
     passage = "Pili aliona paka mdogo karibu na mti."
 
-    prompt = build_generation_prompt(DEFAULT_PROMPT_NAME, passage, "Kiswahili", 12)
+    prompt = build_generation_prompt(DEFAULT_PROMPT_NAME, passage, "Kiswahili", 4)
 
     assert prompt.endswith(passage)
-    assert "is in Kiswahili and is for grade 12 learners" in prompt
+    assert "is in Kiswahili and is for grade 4 learners" in prompt
     assert "answers in Kiswahili." in prompt
     assert "English" not in prompt
 
@@ -68,17 +76,29 @@ def test_only_the_passage_language_and_grade_reach_the_prompt() -> None:
     )
     # The item's own grade is what the prompt shows, as a number.
     assert "grade 3 learners" in prompt
-    assert "grade 7 learners" in prompt_for_item(
-        DEFAULT_PROMPT_NAME, {**item, "grade": 7}, "english"
+    assert "grade 1 learners" in prompt_for_item(
+        DEFAULT_PROMPT_NAME, {**item, "grade": 1}, "english"
     )
 
 
-def test_prompt_asks_for_three_pairs_and_the_count_is_not_an_argument() -> None:
-    prompt = build_generation_prompt(DEFAULT_PROMPT_NAME, "Passage.", "English", 2)
+@pytest.mark.parametrize(
+    ("grade", "low", "high"), [(1, 2, 3), (4, 4, 6)], ids=["grade_1", "grade_4"]
+)
+def test_prompt_states_the_grades_pair_range_and_the_count_is_not_an_argument(
+    grade: int, low: int, high: int
+) -> None:
+    prompt = build_generation_prompt(DEFAULT_PROMPT_NAME, "Passage.", "English", grade)
 
-    assert NUM_PAIRS == 3
-    assert "exactly 3 question and answer pairs" in prompt
-    assert "exactly 3 objects" in prompt
+    # The range is stated as a range, in the task sentence and the output format.
+    assert f"between {low} and {high} question and answer pairs" in prompt
+    assert f"between {low} and {high} objects" in prompt
+    assert "exactly" not in prompt
     for function in (build_generation_prompt, prompt_for_item):
         names = list(inspect.signature(function).parameters)
         assert not [n for n in names if "pair" in n or "num" in n or "count" in n]
+
+
+def test_a_grade_with_no_pair_range_is_an_error_naming_the_grade() -> None:
+    # Only grades 1 to 4 have a range; nothing is rendered with a guessed one.
+    with pytest.raises(UnsupportedGradeError, match="grade 5"):
+        build_generation_prompt(DEFAULT_PROMPT_NAME, "Passage.", "English", 5)
