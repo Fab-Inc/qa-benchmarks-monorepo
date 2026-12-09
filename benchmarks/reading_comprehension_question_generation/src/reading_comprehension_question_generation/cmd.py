@@ -35,6 +35,7 @@ from reading_comprehension_question_generation.judging import (
     SET_JUDGMENTS_FILENAME,
     STORE_FILENAME,
     JudgeLLM,
+    JudgingError,
     judge_run,
     load_judging_inputs,
     write_judging_outputs,
@@ -504,7 +505,9 @@ def judge_pairs_cmd(
             run_dir, inputs, judge_model=judge_model, llm=llm, workers=workers
         )
         summary = write_judging_outputs(result, inputs)
-    except (*EXPECTED_CLI_ERRORS, OSError) as e:
+    # JudgingError subclasses ValueError (so EXPECTED_CLI_ERRORS catches it today);
+    # list it so the catch does not depend on that.
+    except (*EXPECTED_CLI_ERRORS, JudgingError, OSError) as e:
         typer.echo(f"ERROR: {e}", err=True)
         raise typer.Exit(1) from e
 
