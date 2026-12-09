@@ -85,13 +85,13 @@ The prompt explains the use (a child reads the passage, then a teacher asks the
 questions aloud and the child answers aloud in their own words). It then asks for a
 number of pairs **between a minimum and a maximum** that depend on the text's grade, in
 a task sentence that also states the passage's language and grade and asks for the
-questions and answers to be written in that language. Four question rules follow: each
+questions and answers to be written in that language. Three question rules follow: each
 question sounds natural when spoken, in plain words a child of that grade knows, with
-one idea; makes sense on its own without pointing to parts of the text; avoids
-first-person wording; and has a clear correct answer. A short note says `answers` holds
-the correct answer as a child might say it aloud, usually one or two entries. The output
-format is a JSON array of objects, each with a `question` string and an `answers` array
-of one or more strings, with nothing before or after it. The bounds are inclusive:
+one idea; makes sense on its own without pointing to parts of the text and avoids
+first-person wording. A short note says `answers` holds the correct answer as a child
+might say it aloud, usually one or two entries. The output format is a JSON array of
+objects, each with a `question` string and an `answers` array of one or more strings,
+with nothing before or after it. The bounds are inclusive:
 
 | Grade | Pairs asked for |
 | ----- | --------------- |
