@@ -250,6 +250,29 @@ def test_extracted_pairs_disagreeing_with_pairs_jsonl_is_an_error(
     assert "pairs.jsonl" in message
 
 
+def test_pairs_of_one_response_disagreeing_on_text_id_is_an_error(
+    judging_run,
+) -> None:
+    run_dir = judging_run()
+    pairs_path = run_dir / "pairs.jsonl"
+    lines = pairs_path.read_text(encoding="utf-8").splitlines()
+    # Rewrite the first m-a/en-1 pair's text_id so the response disagrees internally.
+    for i, line in enumerate(lines):
+        row = json.loads(line)
+        if row["model"] == "m-a" and row["benchmark_item_id"] == "en-1":
+            row["text_id"] = row["text_id"] + "-mutated"
+            lines[i] = json.dumps(row)
+            break
+    pairs_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    with pytest.raises(JudgingError) as excinfo:
+        load_judging_inputs(run_dir)
+
+    message = str(excinfo.value)
+    assert "'m-a'" in message and "'en-1'" in message
+    assert "text_id" in message
+
+
 def test_pair_rows_without_a_status_row_are_an_error(judging_run) -> None:
     run_dir = judging_run()
     status_path = run_dir / "response_status.jsonl"

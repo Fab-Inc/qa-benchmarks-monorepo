@@ -108,6 +108,32 @@ def _read_statuses(path: Path) -> list[dict[str, Any]]:
     return statuses
 
 
+def _check_response_homogeneity(
+    pairs: list[dict[str, Any]], pairs_path: Path
+) -> None:
+    """Fail if a response's pairs disagree on ``run_id`` or ``text_id``.
+
+    ``_judge_job`` takes these from the first pair of a response, so a silent
+    disagreement would attach the first pair's value to every row in the response.
+    """
+    groups: dict[tuple[str, str], dict[str, set[str]]] = {}
+    for pair in pairs:
+        key = (str(pair["model"]), str(pair["benchmark_item_id"]))
+        state = groups.setdefault(key, {"run_id": set(), "text_id": set()})
+        state["run_id"].add(str(pair["run_id"]))
+        state["text_id"].add(str(pair["text_id"]))
+
+    for (model, item_id), state in groups.items():
+        for field_name in ("run_id", "text_id"):
+            values = state[field_name]
+            if len(values) > 1:
+                shown = ", ".join(repr(v) for v in sorted(values))
+                raise JudgingError(
+                    f"{pairs_path}: model {model!r}, item {item_id!r} has pair rows "
+                    f"with different {field_name} values ({shown})"
+                )
+
+
 def _check_pair_status_consistency(
     pairs: list[dict[str, Any]],
     statuses: list[dict[str, Any]],
@@ -246,6 +272,7 @@ def load_judging_inputs(
     pairs = _read_rows(path=pairs_path, required_fields=PAIR_REQUIRED_FIELDS)
     statuses = _read_statuses(status_path)
     _check_pair_status_consistency(pairs, statuses, pairs_path, status_path)
+    _check_response_homogeneity(pairs, pairs_path)
 
     passages, items_check = _load_passages(run_dir, items_path)
 
