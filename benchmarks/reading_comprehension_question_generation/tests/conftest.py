@@ -4,15 +4,22 @@ Workbooks, text files, and run folders are generated into ``tmp_path``. Nothing 
 reads the user's local data, calls a provider, or touches the network.
 """
 
+import hashlib
 import importlib.util
 import json
+import threading
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
-from typing import Any
+from types import ModuleType, SimpleNamespace
+from typing import Any, Literal, get_args, get_origin
 
 import pytest
+import rubric_judge.engine
+import yaml
 from openpyxl import Workbook
+from pydantic import BaseModel
+from reading_comprehension_question_generation.judging import inputs as judging_inputs
+from reading_comprehension_question_generation.pairs import extract_run
 
 BENCHMARK_ROOT = Path(__file__).parents[1]
 SCRIPTS_DIR = BENCHMARK_ROOT / "scripts"
@@ -191,3 +198,190 @@ def write_run_dir() -> Callable[..., Path]:
         return run_dir
 
     return write
+
+
+# --- Judging step fixtures -------------------------------------------------------
+#
+# A stand-in judge and an extracted run folder for the ``judge-pairs`` tests. The
+# judge answers from the response schema it is handed, so it keeps working however
+# the draft rubrics change. No provider or network call is made.
+
+# Passages for the judging run. ``en-1`` holds braces and non-ASCII text, which must
+# reach the judge verbatim. ``gone-1`` is deliberately absent from the items file.
+JUDGING_ITEMS = [
+    {
+        "benchmark_item_id": "en-1",
+        "text_content": "A hen sat on a mat. {She} laid an egg – “a big one”.",
+        "language": "English",
+        "grade": 2,
+    },
+    {
+        "benchmark_item_id": "sw-1",
+        "text_content": "Pili aliona paka.",
+        "language": "Kiswahili",
+        "grade": 4,
+    },
+]
+
+
+def _qa_output(*indexes: int) -> str:
+    return json.dumps(
+        [{"question": f"Q{i} {{x}}?", "answer": f"A{i} é"} for i in indexes]
+    )
+
+
+class JudgeInterrupted(BaseException):
+    """Stands in for a kill (Ctrl-C) part way through a judging run."""
+
+
+class FakeJudge:
+    """A stand-in judge ``llm``: answers any rubric_judge response schema.
+
+    Each Yes/No verdict is ``verdicts.get(criterion_id, "No")``; other enumerated
+    fields take their first allowed value and free text is a fixed quote. Records
+    ``(criterion_ids, judge_model)`` for every invocation. Calls for a criterion in
+    ``fail`` raise; once ``interrupt_after`` calls have succeeded, every later call
+    raises ``JudgeInterrupted``.
+    """
+
+    QUOTE = "A hen sat on a mat – “quoted”."
+    Interrupted = JudgeInterrupted
+
+    def __init__(self, verdicts=None, fail=(), interrupt_after=None) -> None:
+        self.verdicts = dict(verdicts or {})
+        self.fail = set(fail)
+        self.interrupt_after = interrupt_after
+        self.calls: list[tuple[tuple[str, ...], str]] = []
+        self.succeeded = 0
+        self._lock = threading.Lock()
+
+    def __call__(
+        self, prompt, *, model, max_tokens, response_schema, system_prompt=None
+    ) -> dict[str, Any]:
+        ids = tuple(response_schema.model_fields)
+        with self._lock:
+            self.calls.append((ids, model))
+            if (
+                self.interrupt_after is not None
+                and self.succeeded >= self.interrupt_after
+            ):
+                raise JudgeInterrupted()
+            if self.fail & set(ids):
+                raise RuntimeError("judge unavailable")
+            self.succeeded += 1
+        data = {
+            name: self._sample(field.annotation, self.verdicts.get(name, "No"))
+            for name, field in response_schema.model_fields.items()
+        }
+        return {
+            "response_text": json.dumps(data, ensure_ascii=False),
+            "tokens_used": 7,
+            "model_version": f"{model}-v1",
+        }
+
+    def _sample(self, annotation: Any, verdict: str) -> Any:
+        origin = get_origin(annotation)
+        if origin is Literal:
+            choices = get_args(annotation)
+            return verdict if verdict in choices else choices[0]
+        if origin is list:
+            (inner,) = get_args(annotation)
+            return [self._sample(inner, verdict)]
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            return {
+                name: self._sample(field.annotation, verdict)
+                for name, field in annotation.model_fields.items()
+            }
+        if annotation is str:
+            return self.QUOTE
+        raise TypeError(f"FakeJudge cannot answer a field of type {annotation!r}")
+
+    def criteria_called(self) -> list[str]:
+        """Criterion ids of every invocation, one per call (call_per: question)."""
+        return sorted(cid for ids, _ in self.calls for cid in ids)
+
+
+@pytest.fixture()
+def fake_judge() -> type[FakeJudge]:
+    """The ``FakeJudge`` class, so a test can build one with its own settings."""
+    return FakeJudge
+
+
+@pytest.fixture()
+def no_retry_sleep(monkeypatch) -> None:
+    """Skip rubric_judge's 2 s and 4 s backoff between retries of a failed call."""
+    no_sleep = SimpleNamespace(sleep=lambda seconds: None)
+    monkeypatch.setattr(rubric_judge.engine, "time", no_sleep)
+
+
+@pytest.fixture()
+def judging_run(tmp_path, write_run_dir) -> Callable[..., Path]:
+    """Return a writer for an extracted run folder ready to judge.
+
+    The run is extracted by the real ``extract_run``, so ``pairs.jsonl`` and
+    ``response_status.jsonl`` have the shapes judging reads. Responses:
+
+    - ``m-a``: ``en-1`` ok (3 pairs), ``sw-1`` count_mismatch (pairs 1 and 2).
+    - ``m-b``: ``en-1`` parse_failed (0 pairs), ``sw-1`` call_error, ``gone-1`` ok
+      but absent from the items file (passage missing, 3 pairs).
+
+    ``config.json`` records the items path and, unless ``record_hash`` is False,
+    its SHA-256. The folder also holds ``log.json``.
+    """
+
+    def write(*, record_hash: bool = True, run_id: str = "jrun") -> Path:
+        items = tmp_path / "items.jsonl"
+        items.write_text(
+            "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in JUDGING_ITEMS),
+            encoding="utf-8",
+        )
+        sha = hashlib.sha256(items.read_bytes()).hexdigest() if record_hash else None
+        run_dir = write_run_dir(
+            tmp_path / "out",
+            {
+                "m-a": [
+                    {"benchmark_item_id": "en-1", "output": _qa_output(1, 2, 3)},
+                    {"benchmark_item_id": "sw-1", "output": _qa_output(1, 2)},
+                ],
+                "m-b": [
+                    {"benchmark_item_id": "en-1", "output": "no json here"},
+                    {"benchmark_item_id": "sw-1", "call_status": "error"},
+                    {"benchmark_item_id": "gone-1", "output": _qa_output(1, 2, 3)},
+                ],
+            },
+            run_id=run_id,
+            items_path=items,
+            items_sha256=sha,
+        )
+        extract_run(run_dir)
+        (run_dir / "log.json").write_text('{"events": []}\n', encoding="utf-8")
+        return run_dir
+
+    return write
+
+
+@pytest.fixture()
+def use_rubrics(monkeypatch, tmp_path) -> Callable[..., None]:
+    """Point the judging step at edited copies of the draft rubrics.
+
+    ``use_rubrics(pair=edit, set=edit)`` loads each committed rubric, applies the
+    optional ``edit(sections)`` to the parsed YAML, writes the copy into
+    ``tmp_path`` and patches the path ``load_judging_inputs`` reads. The committed
+    rubric files are never modified.
+    """
+
+    def use(pair=None, set=None) -> None:  # noqa: A002 - mirrors the rubric names
+        for attr, edit in (("PAIR_RUBRIC_PATH", pair), ("SET_RUBRIC_PATH", set)):
+            original = getattr(judging_inputs, attr)
+            sections = yaml.safe_load(original.read_text(encoding="utf-8"))
+            if edit is not None:
+                edit(sections)
+            copy = tmp_path / "rubrics" / original.name
+            copy.parent.mkdir(exist_ok=True)
+            copy.write_text(
+                yaml.safe_dump(sections, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+            monkeypatch.setattr(judging_inputs, attr, copy)
+
+    return use
