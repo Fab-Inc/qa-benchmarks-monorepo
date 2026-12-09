@@ -195,6 +195,39 @@ def test_a_response_on_two_status_rows_is_an_error_naming_both_lines(
     assert repr(first["benchmark_item_id"]) in message
 
 
+def test_rubric_path_overrides_are_used_in_place_of_the_committed_files(
+    judging_run, tmp_path
+) -> None:
+    """Passing ``pair_rubric_path`` / ``set_rubric_path`` to ``load_judging_inputs``
+    uses the given files and records their provenance; the committed files are not
+    loaded even when both overrides are present.
+    """
+    run_dir = judging_run()
+    custom_dir = tmp_path / "custom_rubrics"
+    custom_dir.mkdir()
+    pair_copy = custom_dir / "my_pair_rubric.yaml"
+    set_copy = custom_dir / "my_set_rubric.yaml"
+    pair_copy.write_bytes(judging_inputs.PAIR_RUBRIC_PATH.read_bytes())
+    set_copy.write_bytes(judging_inputs.SET_RUBRIC_PATH.read_bytes())
+
+    inputs = load_judging_inputs(
+        run_dir, pair_rubric_path=pair_copy, set_rubric_path=set_copy
+    )
+
+    assert inputs.rubrics == {
+        "pair": {
+            "file": "my_pair_rubric.yaml",
+            "rubric_sha256": rubric_sha256(pair_copy),
+        },
+        "set": {
+            "file": "my_set_rubric.yaml",
+            "rubric_sha256": rubric_sha256(set_copy),
+        },
+    }
+    assert _criteria(inputs.pair_rubric) == _criteria(load_rubric(pair_copy))
+    assert _criteria(inputs.set_rubric) == _criteria(load_rubric(set_copy))
+
+
 def test_extracted_pairs_disagreeing_with_pairs_jsonl_is_an_error(
     judging_run,
 ) -> None:

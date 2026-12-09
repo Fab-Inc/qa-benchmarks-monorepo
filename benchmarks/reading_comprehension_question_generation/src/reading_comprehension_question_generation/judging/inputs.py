@@ -223,15 +223,21 @@ def _rubric_provenance(path: Path) -> dict[str, str]:
         raise JudgingError(f"Cannot load rubric {path}: {exc}") from exc
 
 
-def load_judging_inputs(run_dir: Path, items_path: Path | None = None) -> JudgingInputs:
+def load_judging_inputs(
+    run_dir: Path,
+    items_path: Path | None = None,
+    *,
+    pair_rubric_path: Path | None = None,
+    set_rubric_path: Path | None = None,
+) -> JudgingInputs:
     """Read and validate everything needed to judge the run in ``run_dir``.
 
     Reads
     - ``pairs.jsonl``
     - ``response_status.jsonl``
     - items file
-    - question-answer pair rubric
-    - question-answer set rubric
+    - question-answer pair rubric (``pair_rubric_path`` or ``PAIR_RUBRIC_PATH``)
+    - question-answer set rubric (``set_rubric_path`` or ``SET_RUBRIC_PATH``)
 
     Raises ``JudgingError`` on any unreadable input or an items-file hash mismatch.
     """
@@ -243,17 +249,20 @@ def load_judging_inputs(run_dir: Path, items_path: Path | None = None) -> Judgin
 
     passages, items_check = _load_passages(run_dir, items_path)
 
+    pair_rubric_file = pair_rubric_path or PAIR_RUBRIC_PATH
+    set_rubric_file = set_rubric_path or SET_RUBRIC_PATH
+
     return JudgingInputs(
         pairs=pairs,
         statuses=statuses,
         passages=passages,
         items_check=items_check,
-        pair_rubric=_load_rubric(PAIR_RUBRIC_PATH),
-        set_rubric=_load_rubric(SET_RUBRIC_PATH),
+        pair_rubric=_load_rubric(pair_rubric_file),
+        set_rubric=_load_rubric(set_rubric_file),
         # Hashed at load time, so a rubric edited during a long run is not
         # misreported in the summary.
         rubrics={
-            "pair": _rubric_provenance(PAIR_RUBRIC_PATH),
-            "set": _rubric_provenance(SET_RUBRIC_PATH),
+            "pair": _rubric_provenance(pair_rubric_file),
+            "set": _rubric_provenance(set_rubric_file),
         },
     )

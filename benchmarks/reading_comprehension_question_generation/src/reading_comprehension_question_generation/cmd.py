@@ -435,6 +435,26 @@ def judge_pairs_cmd(
             "run's config.json."
         ),
     ),
+    pair_rubric_path: Path | None = typer.Option(
+        None,
+        "--pair-rubric-path",
+        exists=True,
+        dir_okay=False,
+        readable=True,
+        help=(
+            "Pair rubric YAML. Defaults to the committed reading_comp_pair_rubric.yaml."
+        ),
+    ),
+    set_rubric_path: Path | None = typer.Option(
+        None,
+        "--set-rubric-path",
+        exists=True,
+        dir_okay=False,
+        readable=True,
+        help=(
+            "Set rubric YAML. Defaults to the committed reading_comp_set_rubric.yaml."
+        ),
+    ),
     env_path: Path | None = typer.Option(
         None,
         "--env-path",
@@ -468,7 +488,12 @@ def judge_pairs_cmd(
 
     try:
         # Inputs and the items hash first, so a bad run stops before model setup.
-        inputs = load_judging_inputs(run_dir, items_path)
+        inputs = load_judging_inputs(
+            run_dir,
+            items_path,
+            pair_rubric_path=pair_rubric_path,
+            set_rubric_path=set_rubric_path,
+        )
         llm = build_judge_llm(
             judge_model,
             env_path=env_path,
