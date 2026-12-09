@@ -135,6 +135,9 @@ def _judge_job(
             on_call_done=lambda call, answer: store.append(
                 job, call.key, shas[call.key], answer
             ),
+            # Jobs are parallelised by the outer pool in judge_run; each job runs its
+            # own calls sequentially so total provider concurrency stays at ``workers``.
+            max_workers=1,
         )
         for call_key, answer in fresh.items():
             saved = store.lookup(job, call_key, shas[call_key])
