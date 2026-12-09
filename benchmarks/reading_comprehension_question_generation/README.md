@@ -185,6 +185,10 @@ whole set with `reading_comp_set_rubric.yaml`. Responses with no extracted pairs
 sent to the judge. Passages come from the items file recorded in the run's
 `config.json`; use `--items-path` to point elsewhere.
 
+> [!NOTE] The committed `reading_comp_pair_rubric.yaml` and
+> `reading_comp_set_rubric.yaml` are placeholders. The actual rubric will land in a
+> later PR.
+
 Each judge model writes to its own folder. A rerun reuses any stored call whose judge
 prompt and model are unchanged, so editing a rubric re-judges only what it affects. An
 interrupted run picks up where it stopped.
