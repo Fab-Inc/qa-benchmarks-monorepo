@@ -22,15 +22,46 @@ question_generation: |-
   The passage is in {language} and is for grade {grade} learners; write the questions
   and the answers in {language}.
 
+  KINDS OF QUESTIONS
+  Use these three kinds of questions. Do not write the kind in your output.
+
+  - Stated in the passage. The answer is written in one place in the passage, and the
+    child can find it there.
+    Passage: "Amani put on his coat and hat."
+    Question: "What did Amani put on?"
+    Answer: "His coat and his hat."
+
+  - Joining two ideas. The answer needs two pieces of information that the passage
+    gives separately, such as a cause and its effect. It also covers different words for the same thing,
+    such as a name and a later "he" or "she", or "doorway" and "door frame".
+    Passage: "Neema's brother was hungry. He ate all the mangoes in the basket. Now
+    Neema had nothing to eat."
+    Question: "Why did Neema have nothing to eat?"
+    Answer: "Her brother ate all the mangoes."
+
+  - Working it out. The passage does not say the answer, but its clues lead to one
+    clear answer, using only things nearly every child knows. You must be able to point
+    to the words in the passage that give the clue.
+    Passage: "Neema looked up. Dark clouds covered the sky and the wind became strong.
+    She picked up her ball and ran home."
+    Question: "Why did Neema run home?"
+    Answer: "Rain was coming." / "A storm was coming."
+    Do not ask what a character might do next, what the child thinks or would do, or
+    anything with no clear clue in the passage.
+
+  QUESTIONS FOR THIS PASSAGE
+  {skill_mix}
+
+
   QUESTION RULES
 
   - Write each question so it sounds natural when spoken aloud: short, plain words a grade {grade} child knows, one idea per question.
   - Each question must make sense on its own. Do not refer to paragraphs, lines or parts of the text such as "in the first paragraph" or "the text says".
-  - Do not use first-person wording ("I", "we", "my"). If the passage is told in the first person, refer to the speaker as the author or the person telling the story.
+
 
   ANSWER KEY
 
-  - For each question, give the correct answer as a child might say it aloud, using only what the passage states or clearly supports. Most questions need only one answer. Add another only if it is a different answer the passage clearly supports.
+  - For each question, give the correct answer as a child might say it aloud, using only what the passage states or clearly supports. Most questions need only one answer. Add another only if an alternative answer exists.
 
   OUTPUT FORMAT
   Return only a JSON array with between {min_pairs} and {max_pairs} objects, and nothing before or after it. Each object has a "question" string and an "answers" array of one or more strings, like this:

@@ -23,6 +23,29 @@ PAIR_RANGES: dict[int, tuple[int, int]] = {
     3: (3, 5),
     4: (4, 6),
 }
+SKILL_MIX = {
+    1: (
+        "Most questions should be stated in the passage. You may add one question that "
+        "joins two ideas, but only if the two sentences are close together. Do not ask "
+        "questions that need the child to work something out."
+    ),
+    2: (
+        "Include at least one question that joins two ideas. The other questions can "
+        "be stated in the passage."
+    ),
+    3: (
+        "Include at least two questions that join two ideas, and at least one question "
+        "that needs working out. Ask the working-out question only if the passage "
+        "gives clear clues; if it does not, ask another question that joins two ideas "
+        "instead. The other questions can be stated in the passage."
+    ),
+    4: (
+        "Include at least two questions that join two ideas, and at least one question "
+        "that needs working out. Ask the working-out question only if the passage "
+        "gives clear clues; if it does not, ask another question that joins two ideas "
+        "instead. The other questions can be stated in the passage."
+    ),
+}
 
 
 class UnsupportedGradeError(ValueError):
@@ -62,6 +85,7 @@ def build_generation_prompt(
     raises ``UnsupportedGradeError`` before anything is rendered.
     """
     min_pairs, max_pairs = pair_range(grade)
+    skill_mix = SKILL_MIX[grade]
     prompts = _load_prompts()
     try:
         template = prompts[prompt_name]
@@ -76,6 +100,7 @@ def build_generation_prompt(
             grade=grade,
             min_pairs=min_pairs,
             max_pairs=max_pairs,
+            skill_mix=skill_mix,
         )
     except KeyError as exc:
         # A template that asks for a placeholder this renderer does not supply.
