@@ -126,10 +126,11 @@ def test_inputs_load_the_run_the_items_passages_and_both_committed_rubrics(
 
     pair_rubric_path = judging_inputs.PAIR_RUBRIC_PATH
     set_rubric_path = judging_inputs.SET_RUBRIC_PATH
-    # AC-017: the committed drafts sit beside cmd.py and are the rubrics used.
+    # AC-017: the committed drafts live in rubrics/v0.3/ and are the rubrics used.
     assert pair_rubric_path.name == "reading_comp_pair_rubric.yaml"
     assert set_rubric_path.name == "reading_comp_set_rubric.yaml"
-    assert (pair_rubric_path.parent / "cmd.py").is_file()
+    assert pair_rubric_path.parent == set_rubric_path.parent
+    assert pair_rubric_path.parent.name == "v0.3"
     assert _criteria(inputs.pair_rubric) == _criteria(load_rubric(pair_rubric_path))
     assert _criteria(inputs.set_rubric) == _criteria(load_rubric(set_rubric_path))
     assert inputs.rubrics == {

@@ -18,9 +18,11 @@ from reading_comprehension_question_generation.pairs import (
 )
 from reading_comprehension_question_generation.utils import read_jsonl
 
-PAIR_RUBRIC_PATH = Path(__file__).parent.parent / "reading_comp_pair_rubric.yaml"
-SET_RUBRIC_PATH = Path(__file__).parent.parent / "reading_comp_set_rubric.yaml"
-GRADE_TARGETS_PATH = Path(__file__).parent.parent / "reading_comp_grade_targets.yaml"
+# inputs.py lives at src/<pkg>/judging/ ; the benchmark root is three levels up.
+_RUBRIC_DIR = Path(__file__).resolve().parents[3] / "rubrics" / "v0.3"
+PAIR_RUBRIC_PATH = _RUBRIC_DIR / "reading_comp_pair_rubric.yaml"
+SET_RUBRIC_PATH = _RUBRIC_DIR / "reading_comp_set_rubric.yaml"
+GRADE_TARGETS_PATH = _RUBRIC_DIR / "reading_comp_grade_targets.yaml"
 
 PAIR_REQUIRED_FIELDS = (
     "run_id",
