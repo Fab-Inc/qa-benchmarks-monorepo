@@ -67,6 +67,21 @@ def pair_range(grade: int) -> tuple[int, int]:
         ) from None
 
 
+def skill_mix(grade: int) -> str:
+    """Return the per-grade question-mix instruction for ``grade``.
+
+    Keyed like ``PAIR_RANGES`` and raises the same ``UnsupportedGradeError`` naming the
+    grade for anything outside 1 to 4.
+    """
+    try:
+        return SKILL_MIX[grade]
+    except (KeyError, TypeError):
+        supported = ", ".join(str(g) for g in SKILL_MIX)
+        raise UnsupportedGradeError(
+            f"No skill mix for grade {grade!r}; supported grades: {supported}"
+        ) from None
+
+
 @cache
 def _load_prompts() -> dict[str, str]:
     """Load and cache the packaged prompt templates."""
@@ -85,7 +100,7 @@ def build_generation_prompt(
     raises ``UnsupportedGradeError`` before anything is rendered.
     """
     min_pairs, max_pairs = pair_range(grade)
-    skill_mix = SKILL_MIX[grade]
+    mix = skill_mix(grade)
     prompts = _load_prompts()
     try:
         template = prompts[prompt_name]
@@ -100,7 +115,7 @@ def build_generation_prompt(
             grade=grade,
             min_pairs=min_pairs,
             max_pairs=max_pairs,
-            skill_mix=skill_mix,
+            skill_mix=mix,
         )
     except KeyError as exc:
         # A template that asks for a placeholder this renderer does not supply.

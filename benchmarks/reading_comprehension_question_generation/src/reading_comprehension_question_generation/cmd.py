@@ -41,6 +41,7 @@ from reading_comprehension_question_generation.judging import (
     write_judging_outputs,
 )
 from reading_comprehension_question_generation.pairs import (
+    NO_PAIR_RANGE,
     PAIRS_FILENAME,
     RESPONSE_STATUS_FILENAME,
     SUMMARY_FILENAME,
@@ -335,6 +336,16 @@ def extract_pairs_cmd(
         typer.echo(
             f"  {model}: {counts['responses']} response(s), "
             f"{counts['total_pairs']} pair(s); {statuses}"
+        )
+    no_pair_range_total = sum(
+        counts["status_counts"].get(NO_PAIR_RANGE, 0)
+        for counts in summary["models"].values()
+    )
+    if no_pair_range_total:
+        typer.echo(
+            f"{no_pair_range_total} response(s) have no pair range (item not in the "
+            f"items file, or an unsupported grade); see status_detail in "
+            f"{RESPONSE_STATUS_FILENAME}."
         )
     match = summary["items_file"]["match"]
     if match is False:

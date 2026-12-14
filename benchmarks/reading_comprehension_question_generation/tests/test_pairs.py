@@ -217,10 +217,11 @@ def test_a_malformed_response_line_names_the_file_and_line(
         extract_run(run_dir)
 
 
-def test_a_response_whose_item_is_not_in_the_items_file_fails_before_any_output(
+def test_a_response_whose_item_is_not_in_the_items_file_is_reported_not_fatal(
     tmp_path, write_run_dir
 ) -> None:
-    # The range comes from the item's grade, so there is no honest range for "zz".
+    # The range comes from the item's grade, so there is no honest range for "zz": that
+    # response is reported as no_pair_range and the others in the run are extracted.
     run_dir = write_run_dir(
         tmp_path,
         {
@@ -230,8 +231,18 @@ def test_a_response_whose_item_is_not_in_the_items_file_fails_before_any_output(
         items_path=_write_items(tmp_path / "items.jsonl", {"i-1": 2}),
     )
 
-    with pytest.raises(ExtractionError, match="item 'zz' is not in the items file"):
-        extract_run(run_dir)
+    summary = extract_run(run_dir)
 
-    for name in ("pairs.jsonl", "response_status.jsonl", "extraction_summary.json"):
-        assert not (run_dir / name).exists()
+    statuses = {r["model"]: r for r in _read_jsonl(run_dir / "response_status.jsonl")}
+    assert statuses["m"]["parse_status"] == "ok"
+    lost = statuses["n"]
+    assert lost["parse_status"] == "no_pair_range"
+    assert (lost["min_pairs"], lost["max_pairs"], lost["extracted_pairs"]) == (
+        None,
+        None,
+        0,
+    )
+    assert "item 'zz' is not in the items file" in lost["status_detail"]
+    # Not parsed, so it has no pair lines, like a failed call.
+    assert {p["model"] for p in _read_jsonl(run_dir / "pairs.jsonl")} == {"m"}
+    assert summary["models"]["n"]["status_counts"] == {"no_pair_range": 1}

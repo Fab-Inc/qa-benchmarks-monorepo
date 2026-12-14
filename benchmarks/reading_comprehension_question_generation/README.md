@@ -1,12 +1,9 @@
 # Reading Comprehension Question Generation Benchmark (rcqg)
 
 A benchmark that gives a model a short reading passage and asks it to write
-question-and-answer pairs about it. This package covers the generation side: reading the
-passages, running the models, and pulling the pairs out of their responses.
-
-**Not built yet: the judge.** Scoring the pairs with an LLM judge and an expert rubric
-is a later piece of work, because the rubric is still being developed. Nothing here
-scores, ranks, or filters pairs.
+question-and-answer pairs about it, then scores those pairs with an LLM judge against an
+expert rubric. This package covers the whole path: reading the passages, running the
+models, pulling the pairs out of their responses, and judging them.
 
 It reuses the `phonics_benchmark` run harness (config, checkpointed runner, caching, GCS
 sync), as `decodable_text_generation` does. See the phonics README for the shared run
@@ -88,17 +85,15 @@ saved in every result row. Editing the template changes the prompt and so the ca
 identity: earlier cached responses are not reused for the new prompt. Use
 `--prompt-name` to pick another template key.
 
-The prompt explains the use (a child reads the passage, then a teacher asks the
-questions aloud and the child answers aloud in their own words). It then asks for a
-number of pairs **between a minimum and a maximum** that depend on the text's grade, in
-a task sentence that also states the passage's language and grade and asks for the
-questions and answers to be written in that language. Three question rules follow: each
-question sounds natural when spoken, in plain words a child of that grade knows, with
-one idea; makes sense on its own without pointing to parts of the text and avoids
-first-person wording. A short note says `answers` holds the correct answer as a child
-might say it aloud, usually one or two entries. The output format is a JSON array of
-objects, each with a `question` string and an `answers` array of one or more strings,
-with nothing before or after it. The bounds are inclusive:
+The prompt sets the scene: a child reads the passage, then a teacher asks the questions
+aloud and the child answers aloud in their own words. It asks for the questions and
+answers to be written in the passage's language, for a number of pairs **between a
+minimum and a maximum** that depends on the text's grade, and for three kinds of
+question, each targeting a different comprehension skill: stated in the passage
+(literal), joining two ideas (text-connecting), and working it out (gap-filling). A
+question's `answers` may hold more than one correct answer. The output format is a JSON
+array of objects, each with a `question` string and an `answers` array of one or more
+strings, with nothing before or after it. The bounds are inclusive:
 
 | Grade | Pairs asked for |
 | ----- | --------------- |
@@ -113,7 +108,7 @@ key or command-line option changes it, and changing a range is a code change tha
 changes the prompt, so earlier cached responses are not reused. Only grades 1 to 4 have
 a range. Ingestion accepts any positive whole number, but `build_benchmark_items.py`
 fails on a text with another grade, naming its `text_id` and grade, and writes no items
-file.
+file. `SKILL_MIX`, keyed the same way, sets the per-grade question-kind mix.
 
 ## Running
 
@@ -157,15 +152,18 @@ phonics ones, unchanged.
 | File                      | Contents                                                                                                                                                                 |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `pairs.jsonl`             | one row per extracted pair: model, `text_id`, `pair_index`, `question`, `answers` (a list), status, and the `min_pairs` and `max_pairs` the response was checked against |
-| `response_status.jsonl`   | one row per response: `call_status`, `parse_status`, `min_pairs`, `max_pairs`, and the extracted pair count                                                              |
+| `response_status.jsonl`   | one row per response: `call_status`, `parse_status`, `status_detail`, `min_pairs`, `max_pairs`, and the extracted pair count                                             |
 | `extraction_summary.json` | the grade-to-range table, then per model: responses, total pairs, counts by status; and whether the items file is unchanged                                              |
 
 Response rows do not record the grade, so extraction reads it from the items file: the
 path recorded in the run's `config.json`, or `--items-path` (needed when the run used a
-`gs://` path or the file has moved). It fails, naming the items and grades and writing
-nothing, if that file is missing, lacks a response's item, or has a grade outside 1 to
-4\. Extraction uses the items file as it is now, so rebuilding it with different grades
-after a run changes the ranges used; the hash warning flags a rebuilt file.
+`gs://` path or the file has moved). A missing or unreadable items file fails
+extraction, naming the file and writing nothing, because no response has a range without
+it. A response whose item is not in the file, or whose item has a grade outside 1 to 4,
+is different: it is reported per response as `no_pair_range`, like a failed call, rather
+than stopping the run. Extraction uses the items file as it is now, so rebuilding it
+with different grades after a run changes the ranges used; the hash warning flags a
+rebuilt file.
 
 The parser takes the last JSON array in the response that holds at least one valid pair.
 It skips code fences, preamble, and trailing text, and removes `<think>` blocks. A valid
@@ -176,17 +174,24 @@ the list. A bare string in `answers`, a missing or empty list, or a response in 
 single `answer` form gives no pair. In `pairs.jsonl`, `answers` stays a JSON array and
 is never joined into one string. Each response gets one status:
 
-| `parse_status`   | Meaning                                                                   |
-| ---------------- | ------------------------------------------------------------------------- |
-| `ok`             | the number of valid pairs is within the grade's range                     |
-| `count_mismatch` | the number is outside that range; the pairs are kept and flagged, not cut |
-| `no_pairs`       | an array was found but none of its elements is a valid pair               |
-| `parse_failed`   | no JSON array could be read (including an empty response)                 |
-| `call_error`     | the model call failed, so there was nothing to parse                      |
+| `parse_status`   | Meaning                                                                             |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| `ok`             | the number of valid pairs is within the grade's range                               |
+| `count_mismatch` | the number is outside that range; the pairs are kept and flagged, not cut           |
+| `no_pairs`       | an array was found but none of its elements is a valid pair                         |
+| `parse_failed`   | no JSON array could be read (including an empty response)                           |
+| `call_error`     | the model call failed, so there was nothing to parse                                |
+| `no_pair_range`  | the item is not in the items file, or has a grade outside 1 to 4; not parsed either |
 
-Parse problems are reported, not fatal: `extract-pairs` prints per-model counts and
-exits 0. Nothing retries a bad response or decides what to do with a flagged one; that
-rule belongs to whoever builds the judge, who can filter on `parse_status`.
+A `no_pair_range` row's `min_pairs` and `max_pairs` are null and `status_detail` says
+why (for example `item 'P007' is not in the items file`); every other row's
+`status_detail` is null. A `call_error` row still gets its range filled when the item
+has a supported grade.
+
+Parse problems are reported, not fatal: `extract-pairs` prints per-model counts, the
+total count of `no_pair_range` responses when there are any, and exits 0. Nothing
+retries a bad response or decides what to do with a flagged one; that rule belongs to
+whoever builds the judge, who can filter on `parse_status`.
 
 ## Smoke test
 

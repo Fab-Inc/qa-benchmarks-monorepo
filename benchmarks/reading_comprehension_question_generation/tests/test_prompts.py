@@ -25,10 +25,15 @@ def test_prompt_holds_the_passage_language_grade_and_a_json_array_instruction() 
         "The passage is in English and is for grade 3 learners; "
         "write the questions and the answers in English." in flat
     )
-    # Question rules (spoken, stands alone, no first person) and the answer key.
+    # Three kinds of question, told not to write the kind in the output.
+    assert "Stated in the passage." in flat
+    assert "Joining two ideas." in flat
+    assert "Working it out." in flat
+    assert "Do not write the kind in your output" in flat
+    # Question rules (spoken, stands alone) and the answer key; no first-person rule.
     assert "sounds natural when spoken aloud" in flat
     assert "Each question must make sense on its own" in flat
-    assert "Do not use first-person wording" in flat
+    assert "first-person" not in flat
     assert "correct answer as a child might say it aloud" in flat
     assert not [
         ln for ln in prompt.splitlines() if ln.startswith(("Language", "Grade"))

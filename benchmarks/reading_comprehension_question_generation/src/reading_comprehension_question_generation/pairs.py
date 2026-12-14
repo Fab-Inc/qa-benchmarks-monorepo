@@ -20,6 +20,9 @@ SUMMARY_FILENAME = "extraction_summary.json"
 
 # Status of a response whose model call failed. Those rows have no output to parse.
 CALL_ERROR = "call_error"
+# Status of a response whose item is not in the items file, or whose item has a grade
+# outside 1 to 4: there is no honest range to check against, so it is not parsed either.
+NO_PAIR_RANGE = "no_pair_range"
 
 
 class ExtractionError(ValueError):
@@ -109,16 +112,16 @@ def _grades_by_item(path: Path | None) -> dict[str, int]:
     return {item["benchmark_item_id"]: item["grade"] for item in items}
 
 
-def _range_for_response(
+def _range_or_detail(
     item_id: object, grades: dict[str, int]
-) -> tuple[int, int] | str:
-    """Return the response's (min, max) range, or a description of why it has none."""
+) -> tuple[tuple[int, int] | None, str | None]:
+    """Return the response's (min, max) range, or ``(None, detail)`` why it has none."""
     if item_id not in grades:
-        return f"item '{item_id}' is not in the items file"
+        return None, f"item '{item_id}' is not in the items file"
     try:
-        return pair_range(grades[item_id])
+        return pair_range(grades[item_id]), None
     except UnsupportedGradeError:
-        return f"item '{item_id}' has grade {grades[item_id]}"
+        return None, f"item '{item_id}' has grade {grades[item_id]} with no pair range"
 
 
 def extract_run(run_dir: Path, items_path: Path | None = None) -> dict[str, Any]:
@@ -128,10 +131,13 @@ def extract_run(run_dir: Path, items_path: Path | None = None) -> dict[str, Any]
     ``response_status.jsonl`` and ``extraction_summary.json`` into ``run_dir``,
     overwriting earlier copies. Parse problems are recorded, not raised. Each response
     is checked against the pair range for its item's grade, read from the items file
-    (``items_path``, else the path recorded in the run's ``config.json``). A missing
-    items file, a response whose item is not in it, or a grade outside 1 to 4 raises
-    ``ExtractionError`` naming the problems, before any output is written. Returns the
-    summary.
+    (``items_path``, else the path recorded in the run's ``config.json``). A missing or
+    unreadable items file raises ``ExtractionError`` before anything is written, because
+    no response has a range without it. A response whose item is not in the file, or
+    whose item has a grade outside 1 to 4, is instead a per-response ``no_pair_range``
+    outcome (like a failed call): it is not parsed, its range is null, and
+    ``status_detail`` says why. Other responses in the run are extracted as usual.
+    Returns the summary.
     """
     response_files = sorted((run_dir / "responses").glob("*.jsonl"))
     if not response_files:
@@ -142,32 +148,24 @@ def extract_run(run_dir: Path, items_path: Path | None = None) -> dict[str, Any]
     grades = _grades_by_item(items_file)
 
     rows = [row for f in response_files for row in _read_jsonl(f)]
-    # Look up every range first so a problem stops the run before anything is written.
-    ranges: list[tuple[int, int]] = []
-    problems: set[str] = set()
-    for row in rows:
-        found = _range_for_response(row.get("benchmark_item_id"), grades)
-        if isinstance(found, str):
-            problems.add(found)
-        else:
-            ranges.append(found)
-    if problems:
-        raise ExtractionError(
-            f"No pair range for some responses ({items_file}): "
-            + "; ".join(sorted(problems))
-            + f". Supported grades: {', '.join(str(g) for g in PAIR_RANGES)}."
-        )
 
     pair_rows: list[dict[str, Any]] = []
     status_rows: list[dict[str, Any]] = []
-    for row, (min_pairs, max_pairs) in zip(rows, ranges, strict=True):
+    for row in rows:
         item_id = row.get("benchmark_item_id")
         call_status = row.get("call_status")
+        range_, detail = _range_or_detail(item_id, grades)
+        min_pairs, max_pairs = range_ if range_ is not None else (None, None)
         if call_status == "error":
-            # The call failed, so there is nothing to parse.
-            pairs, status = [], CALL_ERROR
+            # The call failed, so there is nothing to parse. The range is still filled
+            # when the item has a supported grade.
+            pairs, status, status_detail = [], CALL_ERROR, None
+        elif detail is not None:
+            # No honest range to check against, so this response is not parsed either.
+            pairs, status, status_detail = [], NO_PAIR_RANGE, detail
         else:
             pairs, status = parse_qa_pairs(row.get("output"), min_pairs, max_pairs)
+            status_detail = None
         base = {
             "run_id": row.get("run_id"),
             "model": row.get("model"),
@@ -179,6 +177,7 @@ def extract_run(run_dir: Path, items_path: Path | None = None) -> dict[str, Any]
                 **base,
                 "call_status": call_status,
                 "parse_status": status,
+                "status_detail": status_detail,
                 "min_pairs": min_pairs,
                 "max_pairs": max_pairs,
                 "extracted_pairs": len(pairs),
