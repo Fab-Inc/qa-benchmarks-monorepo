@@ -14,7 +14,7 @@ It contains:
   (child and curriculum), reusing the phonics run harness.
 - `benchmarks/reading_comprehension_question_generation`: the reading comprehension
   question generation benchmark (passage in, Q&A pairs out), reusing the phonics run
-  harness. The judge is not built yet.
+  harness, with an LLM judge that scores the pairs.
 - `benchmarks/linguistic_knowledge_benchmark`: benchmark-specific package for the
   linguistic knowledge benchmark.
 
