@@ -574,7 +574,7 @@ def test_judge_pairs_exits_zero_and_counts_judge_calls_that_failed(
     runner, judging_run, judge_llm, no_retry_sleep
 ) -> None:
     run_dir = judging_run()
-    judge_llm["judge"].fail = {"set_coverage"}
+    judge_llm["judge"].fail = {"S5_coverage"}
 
     result = runner.invoke(app, _judge_args(run_dir))
 

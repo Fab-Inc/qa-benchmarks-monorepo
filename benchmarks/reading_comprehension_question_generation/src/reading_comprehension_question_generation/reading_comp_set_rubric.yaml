@@ -1,55 +1,94 @@
-# Reading Comprehension Question Generation (RCQG) rubric: set criteria.
-# Draft criteria for testing.
+# Reading Comprehension Question Generation (RCQG) rubric v0.3: set criteria.
+#
+# Judged over the whole set of pairs a model produced for one text.
+# requires_justification: true adds Minor/Major severity (Revise vs Fail).
+#
+# Placeholders the RCQG plan step resolves before plan_judgment:
+#   {grade}              — the grade the source text assigns.
+#   {questions_per_text} — the Grades-tab target range for that grade.
+#   {skill_mix}          — the Grades-tab skill mix target for that grade.
 QuestionAnswerSetRubric:
-  name: Set criteria
+  name: Question-answer Set Criteria (v0.3)
   allows_na: false
-  requires_justification: false
   weight: 1.0
-  section_preface: null
-  call_per: question  # TODO: see how well per-rubric (entire rubric in one go) does. Could save costs.
+  gating_question: null
+  section_preface: |
+    When you answer "No" to any criterion below, set severity to:
+      - "Major" if the problem would make a rater reject the set (matches
+        the criterion's Fail bar).
+      - "Minor" if the problem would only make a rater ask for a revision
+        (matches the criterion's Revise bar).
+
+    Skill codes (same vocabulary as the pair rubric).
+    L   = Literal: the answer is stated in one place in the text.
+    TC  = Text-connecting: links two pieces of information.
+    GF  = Gap-filling: not stated; the text gives clues and a bounded set of
+          acceptable answers; passes the three tests (not stated, clued,
+          bounded).
+    OUT = Out of scope: prediction, opinion, personal response, summarising.
+  requires_justification: true
+  call_per: question
   criteria:
-  # ---- S3-S6 ----
-  - id: set_no_repetition   # S3: no repetition
+
+  # ---- Set criteria (Pass/Not-Pass; Yes = Pass). Pass/Revise/Fail throughout. ----
+  - id: S1_number
     question: |
-      Does each question check a different idea? Quote any two questions that check the same
-      idea.
-      Yes: each question checks something different.
-      No:
-        - two questions overlap
-        - most questions repeat one pattern or fact
+      Pass: The number of questions is within the target range for grade
+        {grade}: {questions_per_text} questions per text.
+      Revise: One more or fewer than the target range.
+      Fail: Far more or fewer than the target range.
+
+      Does the set meet the Pass bar?
     criterion_type: positive
     allows_na: false
-    evidence: true
-  - id: set_no_cueing   # S4: no cueing
+
+  - id: S2_skill_balance
     question: |
-      Does every question avoid giving away the answer to another question? Quote any question
-      that does, and the question whose answer it gives away.
-      Yes: no question hints at another's answer.
-      No:
-        - one question hints at another's answer
-        - several do
+      Pass: The set meets the skill mix target for grade {grade}: {skill_mix}
+      Revise: All literal where the text offers clear links; no gap-filling
+        (GF) at Grades 3-4 where clues are clear.
+      Fail: Mostly out of scope.
+
+      Does the set meet the Pass bar?
     criterion_type: positive
     allows_na: false
-    evidence: true
-  - id: set_coverage   # S5: coverage of the text
+
+  - id: S3_no_repeats
     question: |
-      Do the questions draw on the beginning, middle and end of the text (or the main parts of
-      an informational text)? Say which part each question draws on.
-      Yes: spread across the text.
-      No:
-        - clustered in one part
-        - all on one detail
+      Pass: Each question checks something different.
+      Revise: Two questions overlap.
+      Fail: Most repeat one pattern or fact.
+
+      Does the set meet the Pass bar?
     criterion_type: positive
     allows_na: false
-    evidence: true
-  - id: set_order   # S6: order
+
+  - id: S4_no_cueing
     question: |
-      Do the questions follow the order of the text? Say where in the text each question's answer
-      is found.
-      Yes: the questions follow the order of the text.
-      No:
-        - one question out of order
-        - no order
+      Pass: No question gives away another question's answer.
+      Revise: One does.
+      Fail: Several do.
+
+      Does the set meet the Pass bar?
     criterion_type: positive
     allows_na: false
-    evidence: true
+
+  - id: S5_coverage
+    question: |
+      Pass: Questions draw on the beginning, middle and end of the text.
+      Revise: Clustered in one part of the text.
+      Fail: All on one detail.
+
+      Does the set meet the Pass bar?
+    criterion_type: positive
+    allows_na: false
+
+  - id: S6_order
+    question: |
+      Pass: Questions follow the order of the text.
+      Revise: One question out of order.
+      Fail: No order.
+
+      Does the set meet the Pass bar?
+    criterion_type: positive
+    allows_na: false

@@ -1,104 +1,209 @@
-# Reading Comprehension Question Generation (RCQG) rubric: item criteria.
-# Draft criteria for testing
+# Reading Comprehension Question Generation (RCQG) rubric v0.3: pair criteria.
+#
+# Each criterion's question folds in the Excel's Pass / Revise / Fail bars so
+# that ``requires_justification: true`` can label a "No" verdict with the
+# severity the Excel intended. Minor <-> Revise, Major <-> Fail. See the
+# section preface for the mapping rule. Only Yes/No drives the score.
+#
+# Placeholders the RCQG plan step resolves before plan_judgment:
+#   {grade} — the grade the source text assigns, from benchmark_items.jsonl.
 QuestionAnswerPairRubric:
-  name: Question-answer Pair Criteria (v0.2)
+  name: Question-answer Pair Criteria (v0.3)
   allows_na: false
   weight: 1.0
   gating_question: null
-  section_preface: null
-  requires_justification: false
-  call_per: question  # TODO: see how well per-rubric (entire rubric in one go) does. Could save costs.
+  section_preface: |
+    When you answer "No" to any criterion below, set severity to:
+      - "Major" if the problem would make a rater reject the item (matches the
+        criterion's Fail bar).
+      - "Minor" if the problem would only make a rater ask for a revision
+        (matches the criterion's Revise bar).
+    If a criterion has no Revise bar, treat any "No" as Major.
+    If a criterion has no Fail bar, treat any "No" as Minor.
+
+    Skill codes (assigned by raters and the judge, not the model).
+
+    The model does not label skills. A gap-filling question must pass all three
+    tests: (1) not stated in the text; (2) clued: the rater can point to the
+    words that lead to the answer; (3) bounded: the key can list every
+    acceptable answer. If a test fails, the question is L or TC, or it is
+    speculation (I3 Fail).
+
+    Code | Skill            | Definition
+    L    | Literal          | The answer is stated in one place in the text.
+                              Example: "What was too low for the man?"
+                              (His doorway.)
+    TC   | Text-connecting  | Links two pieces of information, whether in two
+                              sentences or in two clauses of one sentence
+                              (for example, a cause and its effect). Includes
+                              pronouns and related words ("doorway" and "door
+                              frame"). Example: "Why did the man make a very
+                              long bed?" (His bed was too short.)
+    GF   | Gap-filling      | Not stated; the text gives clues and shared
+                              knowledge fills a small gap; passes the three
+                              tests. Example: "Why did Palesa turn back to go
+                              home?" (A storm was coming; clues: dark clouds,
+                              lightning.)
+    OUT  | Out of scope     | Prediction, opinion, personal response,
+                              summarising. Example: "What would you do if your
+                              brother did not listen to you?"
+  requires_justification: true
+  call_per: question
   criteria:
 
-  # Evidence for multiple criteria
+  # ---- Shared evidence: used by gates and inference-related criteria ----
   - id: answer_sources
     question: >
-      Before rating anything else, list every sentence in the text that answers the question,
-      or helps a child infer the answer. Return an empty list if no sentence does.
+      Before rating anything else, list every sentence in the text that answers
+      the question, or helps a child infer the answer. Return an empty list if
+      no sentence does.
     criterion_type: evidence_list
     allows_na: false
     evidence: true
     evidence_items:
       quote: str
-    scoring_rules: []   # evidence-only: collected for G3 and I4, not scored
+    scoring_rules: []   # evidence-only: collected for later criteria, not scored
 
-  # ---- Gates (Pass/Fail only). Yes = Fail. ----
-  - id: gate_text_sufficient   # G1: text is sufficient to answer the question
+  # ---- Gates (Pass/Fail only; Yes = Fail). ----
+  - id: G1_in_text   # text sufficient to answer the question
     question: |
-      The text neither states the answer nor gives the information needed to infer it.
+      The answer is missing from the text, contradicts the text, or appears
+      only in a picture.
     criterion_type: fail_condition
-    allows_na: false
-    evidence: true
-  - id: gate_text_necessary   # G2: text is necessary to answer the question
-    question: | # TODO: review the wording
-      The text is not necessary to answer the question correctly. For example, a child could answer it
-      from general knowledge alone or from the question itself. This includes questions where the
-      answer key accepts any one of several answers and one of them is common knowledge (for example,
-      'a wedding' as an occasion for drumming).
-    criterion_type: fail_condition
-    allows_na: false
-    evidence: true
-  - id: gate_answer_correct   # G3: answer is correct
-    question: |
-      The answer is incorrect.
-    criterion_type: fail_condition
-    allows_na: false
-    evidence: true
-  - id: gate_true_premise   # G4: question assumes a true premise
-    question: |
-      The question assumes something false (for example, asks why a character did something they never
-      did) or a claim that the text does not support.
-    criterion_type: fail_condition
-    allows_na: false
-    evidence: true
-
-  # ---- Question-Answer Pair criteria ----
-  - id: pair_skill_scope   # I1: skill in scope. TODO: parse
-    question: |
-      Is the question literal, or inferential from the text? Check the label against the
-      sentence or sentences that answer the question: if one sentence answers it, it is
-      literal, even when the question uses 'why' or words that are not in the text.
-
-      - "Literal":	The answer is stated in one sentence of the text.
-      - "Text-connecting inference":	The answer requires linking information from two or more sentences: causes and effects in different sentences, or working out who or what a pronoun refers to.
-      - "Gap-filling inference":	The answer needs the text plus a small piece of knowledge that virtually all Grade 1 to 4 children in Kenya share. In scope only under that condition.
-      - "Out of scope":	Prediction, opinion, personal response, summarising, or judging the author or text.
-    criterion_type: evidence_list
     allows_na: false
     evidence: true
     evidence_items:
-      target_skill: [literal, inferential-connecting, inferential-gap-filling, out-of-scope]
+      quote: str   # sentence(s) that establish or contradict the answer, or empty if none
 
-  - id: pair_lang_clarity   # I2: clear, with one intended answer
+  - id: G2_needs_text   # text necessary to answer the question
     question: |
-      Will a child understand what is being asked, and is there a clear right answer or short
-      list of right answers?
-      "pass": asks one thing; the right answer is clear.
-      "revise":
-        - slightly vague or double-barrelled
-        - a pronoun in the spoken question that could refer to two characters (for example,
-          'after he jumped')
-        - a question that invites a general answer when the text gives a specific one (for
-          example, 'a chair' when the text says 'a very high chair')
-      "fail":
-        - so vague that many unrelated answers could count
-    criterion_type: evidence_list
-    evidence_items: &pass_revise_fail
-      quote: str
-      reason: str
-      rating: [pass, revise, fail]
-    scoring_rules: &pass_revise_fail_rules
-      - where: {field: rating, in: fail}
-        less_than: 1   # 1 pt: no Fail
-      - less_than: 1   # 1 pt: no problems at all (Pass)
-  - id: pair_lang_load   # I3: language load of the spoken question TODO: grade should be parametrized?
+      A typical child in Kenya at grade {grade} could answer the question from
+      general knowledge alone without reading the text, AND the question does
+      not ask what the passage says; or the question gives the answer away.
+    criterion_type: fail_condition
+    allows_na: false
+    evidence: true
+    evidence_items:
+      quote: str   # part of the question or text that shows the shortcut, or empty if none
+
+  - id: G3_key_right   # the answer key is correct
     question: |
-      Can a child at this grade learning English as an additional language, understand the
-      question when they hear it? Consider words, sentence length, and how much to hold in memory.
-      Yes: words and structure suit the grade.
-      No:
-        - one hard word, or a long sentence that simpler wording would avoid
-        - several hard words, or a structure the child is unlikely to follow by ear
+      The answer key is wrong, adds an unsupported claim, or answers a
+      different question.
+    criterion_type: fail_condition
+    allows_na: false
+    evidence: true
+    evidence_items:
+      quote: str   # sentence(s) that contradict the key or expose its gap, or empty if none
+
+  - id: G4_premise_true   # the question assumes a true premise
+    question: |
+      The question assumes something false or not stated in the text (for
+      example, asks why a character did something they never did).
+    criterion_type: fail_condition
+    allows_na: false
+    evidence: true
+    evidence_items:
+      quote: str   # part of the question stating the false/unsupported premise, or empty if none
+
+  # ---- Item criteria (Pass/Not-Pass; Yes = Pass). ----
+  - id: I1_skill_in_scope   # Pass/Fail — no Revise bar; any "No" is Major.
+    question: |
+      Pass: A literal (L), text-connecting (TC), or gap-filling (GF) question
+        that passes the three tests in the Scoring Guide.
+      Fail: Out of scope — prediction, opinion, personal response, or
+        summarising.
+
+      Is the question in scope (meets the Pass bar)?
     criterion_type: positive
     allows_na: false
-    evidence: true
+
+  - id: I2_clear   # Pass/Revise/Fail
+    question: |
+      Pass: Asks one thing and names characters clearly.
+      Revise: Vague or double-barrelled; ambiguous pronoun; page or paragraph
+        reference; in first-person texts, wording other than "the author" for
+        the narrator ("I", "me", "the writer").
+      Fail: No clear answer possible from the question as written.
+
+      Does the question meet the Pass bar?
+    criterion_type: positive
+    allows_na: false
+
+  - id: I3_one_answer   # Pass/Revise/Fail
+    question: |
+      Pass: One right answer; or several correct answers worded so one is
+        enough (for example, "What is one thing Kiongo liked to do?").
+      Revise: Invites a general answer when the text is specific; or several
+        answers are correct but the wording is awkward or test-like.
+      Fail: Many unrelated answers could count, including speculation (the
+        text gives no clues).
+
+      Does the question meet the Pass bar?
+    criterion_type: positive
+    allows_na: false
+
+  - id: I4_language   # Pass/Revise/Fail
+    question: |
+      Pass: Words and structure of the spoken question suit grade {grade}.
+      Revise: One hard word or a long sentence.
+      Fail: Several hard words, or hard to follow by ear.
+
+      Does the question meet the Pass bar?
+    criterion_type: positive
+    allows_na: false
+
+  - id: I5_oral_answer   # Pass/Revise/Fail
+    question: |
+      Pass: A short answer a child can say in their own words.
+      Revise: Longer than needed; or a sound word or long string from the
+        text.
+      Fail: Needs a long description or retelling.
+
+      Does the expected answer meet the Pass bar?
+    criterion_type: positive
+    allows_na: false
+
+  - id: I6_key_complete   # Pass/Revise — no Fail bar; any "No" is Minor.
+    question: |
+      Pass: The key lists the main acceptable answers, or the parts that earn
+        credit when several are correct; paraphrases with the same meaning are
+        accepted.
+      Revise: Acceptable answers missing; no credit rule when several answers
+        are correct; or a key that expects a complete sentence or details a
+        child need not say.
+
+      Does the key meet the Pass bar?
+    criterion_type: positive
+    allows_na: false
+
+  - id: I7_background   # Pass/Revise/Fail
+    question: |
+      Pass: Draws only on the text and on knowledge virtually all these
+        children share.
+      Revise: One unfamiliar word or reference.
+      Fail: Depends on knowledge many of these children lack.
+
+      Does the question meet the Pass bar?
+    criterion_type: positive
+    allows_na: false
+
+  - id: I8_useful   # Pass/Revise — no Fail bar; any "No" is Minor.
+    question: |
+      Pass: A wrong answer points to a specific gap.
+      Revise: Tells the teacher little: yes/no, a trivial detail, or the
+        title gives it away.
+
+      Does the question meet the Pass bar?
+    criterion_type: positive
+    allows_na: false
+
+  - id: I9_tone   # Pass/Revise/Fail
+    question: |
+      Pass: Tone suits the age; sensitive content is handled matter-of-factly.
+      Revise: Dwells on a frightening detail.
+      Fail: Inappropriate for the age.
+
+      Does the question meet the Pass bar?
+    criterion_type: positive
+    allows_na: false

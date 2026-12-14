@@ -195,6 +195,51 @@ def test_a_response_on_two_status_rows_is_an_error_naming_both_lines(
     assert repr(first["benchmark_item_id"]) in message
 
 
+def test_grade_targets_file_is_merged_into_each_items_placeholders(
+    judging_run, tmp_path, use_rubrics
+) -> None:
+    """A ``--grade-targets-path`` row for the item's grade is merged alongside
+    ``{grade}`` and is available for rubric substitution.
+    """
+    targets_path = tmp_path / "grade_targets.yaml"
+    targets_path.write_text(
+        "2:\n  questions_per_text: '3-4'\n  skill_mix: 'at least one TC'\n"
+        "4:\n  questions_per_text: '4-6'\n  skill_mix: 'at least two TC + one GF'\n",
+        encoding="utf-8",
+    )
+
+    # Give one pair-rubric criterion a {grade} token so the engine would raise
+    # if the placeholder were missing. Only the plans path is tested here;
+    # we do not run the judge.
+    def grade_token(sections) -> None:
+        sections["QuestionAnswerPairRubric"]["criteria"][1]["question"] = (
+            "Appropriate for grade {grade}?"
+        )
+
+    use_rubrics(pair=grade_token)
+    run_dir = judging_run()
+
+    inputs = load_judging_inputs(run_dir, grade_targets_path=targets_path)
+    jobs, _ = build_judge_jobs(inputs)
+
+    en_pair_jobs = [
+        j for j in jobs if j.kind is JudgeKind.PAIR and j.benchmark_item_id == "en-1"
+    ]
+    assert en_pair_jobs
+    # en-1 is grade 2 in the fixture; both the grade and its row from the
+    # grade-targets file are present as placeholders.
+    assert en_pair_jobs[0].plan.item.placeholders == {
+        "grade": "2",
+        "questions_per_text": "3-4",
+        "skill_mix": "at least one TC",
+    }
+    # The engine substituted {grade} into the modified criterion's question.
+    rendered_questions = [
+        call.prompt for call in en_pair_jobs[0].plan.calls if "grade" in call.prompt
+    ]
+    assert any("grade 2" in q for q in rendered_questions)
+
+
 def test_rubric_path_overrides_are_used_in_place_of_the_committed_files(
     judging_run, tmp_path
 ) -> None:
@@ -342,7 +387,12 @@ def test_every_pair_gets_one_pair_plan_with_its_passage_question_and_answer(
     # One call per applicable pair-rubric criterion (call_per: question).
     assert len(job.plan.calls) == len(_applicable(inputs.pair_rubric))
     assert job.plan.item.text == "Question: Q2 {x}?\nAnswer: A2 é"
-    assert job.plan.item.placeholders is None
+    # en-1 is grade 2 in the fixture. Placeholders always carry {grade}; the
+    # committed grade targets add {questions_per_text} and {skill_mix} without
+    # an explicit --grade-targets-path.
+    placeholders = job.plan.item.placeholders
+    assert placeholders is not None and placeholders["grade"] == "2"
+    assert set(placeholders) >= {"grade", "questions_per_text", "skill_mix"}
     for call in job.plan.calls:
         # AC-002: passage, question and answer reach the judge verbatim.
         assert inputs.passages["en-1"] in call.prompt
@@ -427,7 +477,7 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
     judging_run, fake_judge
 ) -> None:
     run_dir = judging_run()
-    judge = fake_judge(verdicts={"set_no_repetition": "Yes"})
+    judge = fake_judge(verdicts={"S3_no_repeats": "Yes"})
     inputs = load_judging_inputs(run_dir)
     jobs, _ = build_judge_jobs(inputs)
     planned = sum(len(job.plan.calls) for job in jobs)
@@ -462,7 +512,8 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
         # AC-003: every pair-rubric criterion, evidence lists as returned.
         assert list(criteria) == pair_criteria
         assert criteria["answer_sources"]["evidence"] == [{"quote": fake_judge.QUOTE}]
-        assert criteria["pair_skill_scope"]["evidence"] == [{"target_skill": "literal"}]
+        # Gates carry structured evidence (``{quote: str}``) too.
+        assert criteria["G1_in_text"]["evidence"] == [{"quote": fake_judge.QUOTE}]
         assert row["failed_sections"] == []
         assert len(row["call_shas"]) == len(_applicable(inputs.pair_rubric))
         # The stored score is rubric_judge's score of the stored judgment.
@@ -595,7 +646,7 @@ def test_a_failed_call_leaves_na_rows_is_not_saved_and_is_retried_next_run(
     judging_run, fake_judge, no_retry_sleep
 ) -> None:
     run_dir = judging_run()
-    failing = "set_order"
+    failing = "S6_order"
     inputs, result, summary = _judge_and_write(run_dir, fake_judge(fail={failing}))
     (set_section,) = inputs.set_rubric
 
@@ -698,15 +749,19 @@ def test_a_weight_only_rubric_edit_makes_no_calls_and_rescores(
             }
         )
 
+    # A few Yes verdicts so the baseline score is above zero; otherwise the
+    # weighted "No" probe has no score to move.
+    baseline = {"I1_skill_in_scope": "Yes", "I2_clear": "Yes", "I3_one_answer": "Yes"}
+
     use_rubrics(pair=add_probe)
-    _, first, first_summary = _judge_and_write(run_dir, fake_judge())
+    _, first, first_summary = _judge_and_write(run_dir, fake_judge(verdicts=baseline))
 
     def reweight(sections):
         add_probe(sections)
         list(sections.values())[-1]["criteria"][-1]["weight"] = 3.0
 
     use_rubrics(pair=reweight)
-    judge = fake_judge()
+    judge = fake_judge(verdicts=baseline)
     _, second, second_summary = _judge_and_write(run_dir, judge)
 
     # AC-025: scoring-only edits cost no judge call but change the written scores.

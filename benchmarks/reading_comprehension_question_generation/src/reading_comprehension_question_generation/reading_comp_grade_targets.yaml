@@ -1,0 +1,16 @@
+# Grade targets used by the v0.3 rubrics' set criteria (S1 number, S2 skill mix).
+# Keys are grade integers; values are placeholder substitutions the plan step
+# merges into each benchmark item's placeholders (alongside {grade} itself).
+# Source: Grades tab of rubrics/v0.3/raw/RCQG_Rubric_v0.3_short_for_UI.xlsx.
+1:
+  questions_per_text: "2–3"
+  skill_mix: "Mostly literal; one text-connecting question if the sentences are on the same or the next page."
+2:
+  questions_per_text: "3–4"
+  skill_mix: "At least one text-connecting question."
+3:
+  questions_per_text: "3–5"
+  skill_mix: "At least two text-connecting questions; at least one gap-filling question where the text gives clear clues."
+4:
+  questions_per_text: "4–6"
+  skill_mix: "At least two text-connecting questions; at least one gap-filling question where the text gives clear clues."

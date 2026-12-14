@@ -65,6 +65,23 @@ def _set_text(pairs: list[dict[str, Any]]) -> str:
     )
 
 
+def _item_placeholders(item_id: str, inputs: JudgingInputs) -> dict[str, str] | None:
+    """Placeholder values for one benchmark item, or None if nothing to substitute.
+
+    Starts with ``{grade}`` (when the item has one), then merges the matching
+    row from ``inputs.grade_targets`` for that grade. The engine substitutes
+    these into criterion questions and section prefaces; passages and answers
+    reach the judge verbatim because they are inserted into the prompt
+    template, not through the placeholder renderer.
+    """
+    grade = inputs.grades.get(item_id)
+    if grade is None:
+        return None
+    placeholders: dict[str, str] = {"grade": str(grade)}
+    placeholders.update(inputs.grade_targets.get(grade, {}))
+    return placeholders
+
+
 def build_judge_jobs(
     inputs: JudgingInputs,
 ) -> tuple[list[JudgeJob], list[dict[str, Any]]]:
@@ -78,8 +95,9 @@ def build_judge_jobs(
         in ``pair_index`` order -> re-runs of judgments will have the same order
       - the list of question-answer pairs whose passage is missing
 
-    ``placeholders`` stays None so braces in a passage or answer reach the judge
-    verbatim; tags, system prompt and max_tokens stay at rubric_judge's defaults.
+    Per-item ``placeholders`` (``{grade}`` plus anything in ``inputs.grade_targets``)
+    are handed to the engine so rubric criteria can reference them with ``{name}``
+    tokens. Tags, system prompt and max_tokens stay at rubric_judge's defaults.
     """
     # Group pairs by (model, benchmark_item_id) to plan judgments per response.
     responses: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -110,10 +128,15 @@ def build_judge_jobs(
 
         # build context for the passage
         context = _context_text(passage)
+        placeholders = _item_placeholders(item_id, inputs)
         for pair in qa_pairs:
             # per-pair judgment
             plan = plan_judgment(
-                JudgeItem(text=_pair_text(pair), context=context),
+                JudgeItem(
+                    text=_pair_text(pair),
+                    context=context,
+                    placeholders=placeholders,
+                ),
                 rubric=inputs.pair_rubric,
                 subject=PAIR_SUBJECT,
             )
@@ -125,7 +148,11 @@ def build_judge_jobs(
 
         # per-set judgment
         set_plan = plan_judgment(
-            JudgeItem(text=_set_text(qa_pairs), context=context),
+            JudgeItem(
+                text=_set_text(qa_pairs),
+                context=context,
+                placeholders=placeholders,
+            ),
             rubric=inputs.set_rubric,
             subject=SET_SUBJECT,
         )
