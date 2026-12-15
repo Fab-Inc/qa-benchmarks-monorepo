@@ -1,7 +1,9 @@
 # Reading Comprehension Question Generation (RCQG) rubric v0.3: set criteria.
 #
 # Judged over the whole set of pairs a model produced for one text.
-# requires_justification: true adds Minor/Major severity (Revise vs Fail).
+# Pass/Fail per criterion. ``requires_justification: true`` adds a free-text
+# justification to every row; the Minor/Major severity field is unused by
+# scoring in v0.3 but is still stored.
 #
 # Placeholders the RCQG plan step resolves before plan_judgment:
 #   {grade}              — the grade the source text assigns.
@@ -13,11 +15,9 @@ QuestionAnswerSetRubric:
   weight: 1.0
   gating_question: null
   section_preface: |
-    When you answer "No" to any criterion below, set severity to:
-      - "Major" if the problem would make a rater reject the set (matches
-        the criterion's Fail bar).
-      - "Minor" if the problem would only make a rater ask for a revision
-        (matches the criterion's Revise bar).
+    For every criterion, answer "Yes" or "No" and provide a brief justification
+    pointing at the specific pattern across the set that led to your verdict.
+    The severity field is not used by scoring.
 
     Skill codes (same vocabulary as the pair rubric).
     L   = Literal: the answer is stated in one place in the text.
@@ -29,66 +29,63 @@ QuestionAnswerSetRubric:
   requires_justification: true
   call_per: question
   criteria:
+    # ---- Set criteria (Yes = Pass). ----
+    - id: S1_number
+      question: |
+        Pass: The number of questions is within the target range for grade
+          {grade}: {questions_per_text} questions per text.
+        Fail: The number of questions is outside the target range, whether by
+          one or by many.
 
-  # ---- Set criteria (Pass/Not-Pass; Yes = Pass). Pass/Revise/Fail throughout. ----
-  - id: S1_number
-    question: |
-      Pass: The number of questions is within the target range for grade
-        {grade}: {questions_per_text} questions per text.
-      Revise: One more or fewer than the target range.
-      Fail: Far more or fewer than the target range.
+        Does the set meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
 
-      Does the set meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+    - id: S2_skill_balance
+      question: |
+        Pass: The set meets the skill mix target for grade {grade}: {skill_mix}
+        Fail: The set misses the skill mix target — for example, all literal
+          where the text offers clear links, no gap-filling at Grades 3-4
+          where clues are clear, or mostly out of scope.
 
-  - id: S2_skill_balance
-    question: |
-      Pass: The set meets the skill mix target for grade {grade}: {skill_mix}
-      Revise: All literal where the text offers clear links; no gap-filling
-        (GF) at Grades 3-4 where clues are clear.
-      Fail: Mostly out of scope.
+        Does the set meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
 
-      Does the set meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+    - id: S3_no_repeats
+      question: |
+        Pass: Each question checks something different.
+        Fail: Two or more questions overlap, or most of the set repeats one
+          pattern or fact.
 
-  - id: S3_no_repeats
-    question: |
-      Pass: Each question checks something different.
-      Revise: Two questions overlap.
-      Fail: Most repeat one pattern or fact.
+        Does the set meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
 
-      Does the set meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+    - id: S4_no_cueing
+      question: |
+        Pass: No question gives away another question's answer.
+        Fail: One or more questions give away another question's answer.
 
-  - id: S4_no_cueing
-    question: |
-      Pass: No question gives away another question's answer.
-      Revise: One does.
-      Fail: Several do.
+        Does the set meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
 
-      Does the set meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+    - id: S5_coverage
+      question: |
+        Pass: Questions draw on the beginning, middle and end of the text.
+        Fail: Questions are clustered in one part of the text, or all on one
+          detail.
 
-  - id: S5_coverage
-    question: |
-      Pass: Questions draw on the beginning, middle and end of the text.
-      Revise: Clustered in one part of the text.
-      Fail: All on one detail.
+        Does the set meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
 
-      Does the set meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+    - id: S6_order
+      question: |
+        Pass: Questions follow the order of the text.
+        Fail: One or more questions are out of order, or the set has no order.
 
-  - id: S6_order
-    question: |
-      Pass: Questions follow the order of the text.
-      Revise: One question out of order.
-      Fail: No order.
-
-      Does the set meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+        Does the set meet the Pass bar?
+      criterion_type: positive
+      allows_na: false

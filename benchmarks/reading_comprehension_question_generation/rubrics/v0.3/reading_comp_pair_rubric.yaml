@@ -1,9 +1,8 @@
 # Reading Comprehension Question Generation (RCQG) rubric v0.3: pair criteria.
 #
-# Each criterion's question folds in the Excel's Pass / Revise / Fail bars so
-# that ``requires_justification: true`` can label a "No" verdict with the
-# severity the Excel intended. Minor <-> Revise, Major <-> Fail. See the
-# section preface for the mapping rule. Only Yes/No drives the score.
+# Pass/Fail per criterion. ``requires_justification: true`` adds a free-text
+# justification to every row; the Minor/Major severity field is unused by
+# scoring in v0.3 but is still stored.
 #
 # Placeholders the RCQG plan step resolves before plan_judgment:
 #   {grade} — the grade the source text assigns, from benchmark_items.jsonl.
@@ -13,13 +12,10 @@ QuestionAnswerPairRubric:
   weight: 1.0
   gating_question: null
   section_preface: |
-    When you answer "No" to any criterion below, set severity to:
-      - "Major" if the problem would make a rater reject the item (matches the
-        criterion's Fail bar).
-      - "Minor" if the problem would only make a rater ask for a revision
-        (matches the criterion's Revise bar).
-    If a criterion has no Revise bar, treat any "No" as Major.
-    If a criterion has no Fail bar, treat any "No" as Minor.
+    For every criterion, answer "Yes" or "No" and provide a brief justification
+    pointing at the specific wording or passage sentence that led to your
+    verdict. The severity field is not used by scoring; you may leave it
+    consistent with how serious the issue seems.
 
     Skill codes (assigned by raters and the judge, not the model).
 
@@ -50,160 +46,186 @@ QuestionAnswerPairRubric:
   requires_justification: true
   call_per: question
   criteria:
+    # ---- Shared evidence: used by gates and inference-related criteria ----
+    - id: answer_sources
+      question: >
+        Before rating anything else, list every sentence in the text that answers
+        the question, or helps a child infer the answer. Return an empty list if
+        no sentence does.
+      criterion_type: evidence_list
+      allows_na: false
+      evidence: true
+      evidence_items:
+        quote: str
+      scoring_rules: [] # evidence-only: collected for later criteria, not scored
 
-  # ---- Shared evidence: used by gates and inference-related criteria ----
-  - id: answer_sources
-    question: >
-      Before rating anything else, list every sentence in the text that answers
-      the question, or helps a child infer the answer. Return an empty list if
-      no sentence does.
-    criterion_type: evidence_list
-    allows_na: false
-    evidence: true
-    evidence_items:
-      quote: str
-    scoring_rules: []   # evidence-only: collected for later criteria, not scored
+    # ---- Fail conditions (Yes = Fail). ----
+    - id: G1_text_not_sufficient # text not sufficient to answer the question
+      question: |
+        The text does not contain sufficient information to answer the question, whether directly or by inference. Assume the child answering the question can fill gaps using background knowledge typical to a child in Kenya at grade {grade}.
+      criterion_type: fail_condition
+      allows_na: false
+      evidence: true
 
-  # ---- Gates (Pass/Fail only; Yes = Fail). ----
-  - id: G1_in_text   # text sufficient to answer the question
-    question: |
-      The answer is missing from the text, contradicts the text, or appears
-      only in a picture.
-    criterion_type: fail_condition
-    allows_na: false
-    evidence: true
-    evidence_items:
-      quote: str   # sentence(s) that establish or contradict the answer, or empty if none
+    - id: G2_question_guessable # the question is guessable without the text
+      question: |
+        The question is guessable by a typical child in Kenya at grade {grade} using only general background knowledge. A question that asks what the passage says (for example,"How do people play drums, according to the passage?" or "What are the three sizes of drums the passage names?") does not fail.
+      criterion_type: fail_condition
+      allows_na: false
+      evidence: true
 
-  - id: G2_needs_text   # text necessary to answer the question
-    question: |
-      A typical child in Kenya at grade {grade} could answer the question from
-      general knowledge alone without reading the text, AND the question does
-      not ask what the passage says; or the question gives the answer away.
-    criterion_type: fail_condition
-    allows_na: false
-    evidence: true
-    evidence_items:
-      quote: str   # part of the question or text that shows the shortcut, or empty if none
+    - id: G3_question_gives_away_answer # the question gives away the answer
+      question: |
+        The question is worded in a way that gives away the answer.
+      criterion_type: fail_condition
+      allows_na: false
+      evidence: true
 
-  - id: G3_key_right   # the answer key is correct
-    question: |
-      The answer key is wrong, adds an unsupported claim, or answers a
-      different question.
-    criterion_type: fail_condition
-    allows_na: false
-    evidence: true
-    evidence_items:
-      quote: str   # sentence(s) that contradict the key or expose its gap, or empty if none
+    - id: G4_question_premise_false # the question assumes a false premise
+      question: |
+        The question assumes something false or not stated in the text (for
+        example, asks why a character did something they never did).
+      criterion_type: fail_condition
+      allows_na: false
+      evidence: true
+      evidence_items:
+        quote: str # part of the question stating the false/unsupported premise, or empty if none
 
-  - id: G4_premise_true   # the question assumes a true premise
-    question: |
-      The question assumes something false or not stated in the text (for
-      example, asks why a character did something they never did).
-    criterion_type: fail_condition
-    allows_na: false
-    evidence: true
-    evidence_items:
-      quote: str   # part of the question stating the false/unsupported premise, or empty if none
+    - id: G5_key_contains_no_correct_answer # the answer key contains no correct answer
+      question: |
+        The answer key contains no correct answer.
+      criterion_type: fail_condition
+      allows_na: false
+      evidence: true
 
-  # ---- Item criteria (Pass/Not-Pass; Yes = Pass). ----
-  - id: I1_skill_in_scope   # Pass/Fail — no Revise bar; any "No" is Major.
-    question: |
-      Pass: A literal (L), text-connecting (TC), or gap-filling (GF) question
-        that passes the three tests in the Scoring Guide.
-      Fail: Out of scope — prediction, opinion, personal response, or
-        summarising.
+    # ---- Item criteria (Yes = Pass). ----
+    - id: I1_skill_in_scope
+      question: |
+        Does the question assess one of the three in-scope reading comprehension skills outlined in the rubric (literal, text-connecting, gap-filling)?
+      criterion_type: positive
+      evidence: true
+      allows_na: false
 
-      Is the question in scope (meets the Pass bar)?
-    criterion_type: positive
-    allows_na: false
+    - id: I2a_one_focus # "asks one thing"
+      question: |
+        Pass: The question asks for one distinct piece of information. A single
+          answer stem (who, what, why, when, where, how) covers what is being
+          asked.
+        Fail: The question asks for two or more distinct pieces of information,
+          whether double-barrelled with a dominant part ("What did he do and
+          why?") or unrelated ("Who was there, and what colour was the sky?").
 
-  - id: I2_clear   # Pass/Revise/Fail
-    question: |
-      Pass: Asks one thing and names characters clearly.
-      Revise: Vague or double-barrelled; ambiguous pronoun; page or paragraph
-        reference; in first-person texts, wording other than "the author" for
-        the narrator ("I", "me", "the writer").
-      Fail: No clear answer possible from the question as written.
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
 
-      Does the question meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+    - id: I2b_clear_referents # "names characters clearly"
+      question: |
+        Pass: Every named entity and every pronoun in the question resolves to
+          one specific entity or set in the passage. A reader asked
+          "who/what does this refer to?" for any pronoun in the question would
+          give a single answer. For first-person texts, the question uses
+          "the author" (not "I", "me", or "the writer") to name the narrator.
+        Fail: A pronoun or reference has two or more plausible referents in the
+          passage with no basis for choosing; or the question uses "I" / "the
+          writer" for a first-person narrator where "the author" would be the
+          convention.
 
-  - id: I3_one_answer   # Pass/Revise/Fail
-    question: |
-      Pass: One right answer; or several correct answers worded so one is
-        enough (for example, "What is one thing Kiongo liked to do?").
-      Revise: Invites a general answer when the text is specific; or several
-        answers are correct but the wording is awkward or test-like.
-      Fail: Many unrelated answers could count, including speculation (the
-        text gives no clues).
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
 
-      Does the question meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+    - id: I2c_no_meta_reference # "no page/paragraph pointers"
+      question: |
+        Pass: The question is phrased as if the facts were common knowledge. It
+          does not refer to the physical layout of the text (no "paragraph 2",
+          "line 3", "on the first page", "in the text").
+        Fail: The question refers to the text as an object (for example, "in
+          the text, why ...") or depends on the child identifying a page,
+          paragraph, or line number.
 
-  - id: I4_language   # Pass/Revise/Fail
-    question: |
-      Pass: Words and structure of the spoken question suit grade {grade}.
-      Revise: One hard word or a long sentence.
-      Fail: Several hard words, or hard to follow by ear.
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
 
-      Does the question meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+    - id: I3_one_answer
+      question: |
+        Pass: The question has one right answer; or several correct answers
+          worded so one is enough (for example, "What is one thing Kiongo liked
+          to do?").
+        Fail: The question invites a general answer when the text is specific;
+          several correct answers exist but the wording is awkward or
+          test-like; or many unrelated answers could count, including
+          speculation (the text gives no clues).
 
-  - id: I5_oral_answer   # Pass/Revise/Fail
-    question: |
-      Pass: A short answer a child can say in their own words.
-      Revise: Longer than needed; or a sound word or long string from the
-        text.
-      Fail: Needs a long description or retelling.
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
 
-      Does the expected answer meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+    - id: I4_language
+      question: |
+        Pass: The words and structure of the spoken question suit grade {grade}.
+        Fail: The question uses one or more hard words, a long sentence that
+          simpler wording would avoid, or a structure a child at grade {grade}
+          is unlikely to follow by ear.
 
-  - id: I6_key_complete   # Pass/Revise — no Fail bar; any "No" is Minor.
-    question: |
-      Pass: The key lists the main acceptable answers, or the parts that earn
-        credit when several are correct; paraphrases with the same meaning are
-        accepted.
-      Revise: Acceptable answers missing; no credit rule when several answers
-        are correct; or a key that expects a complete sentence or details a
-        child need not say.
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
 
-      Does the key meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+    - id: I5_oral_answer
+      question: |
+        Pass: The expected answer is short and a child can say it in their own
+          words.
+        Fail: The expected answer is longer than needed; is a sound word or a
+          long string from the text; or needs a long description or retelling.
 
-  - id: I7_background   # Pass/Revise/Fail
-    question: |
-      Pass: Draws only on the text and on knowledge virtually all these
-        children share.
-      Revise: One unfamiliar word or reference.
-      Fail: Depends on knowledge many of these children lack.
+        Does the expected answer meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
 
-      Does the question meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+    - id: I6_key_complete
+      question: |
+        Pass: The key lists the main acceptable answers, or the parts that earn
+          credit when several are correct; paraphrases with the same meaning
+          are accepted.
+        Fail: Acceptable answers are missing; there is no credit rule when
+          several answers are correct; or the key expects a complete sentence
+          or details a child need not say.
 
-  - id: I8_useful   # Pass/Revise — no Fail bar; any "No" is Minor.
-    question: |
-      Pass: A wrong answer points to a specific gap.
-      Revise: Tells the teacher little: yes/no, a trivial detail, or the
-        title gives it away.
+        Does the key meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
 
-      Does the question meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+    - id: I7_background
+      question: |
+        Pass: Answering draws only on the text and on knowledge virtually all
+          these children share.
+        Fail: Answering depends on one or more unfamiliar words or references,
+          or on knowledge many of these children lack.
 
-  - id: I9_tone   # Pass/Revise/Fail
-    question: |
-      Pass: Tone suits the age; sensitive content is handled matter-of-factly.
-      Revise: Dwells on a frightening detail.
-      Fail: Inappropriate for the age.
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
 
-      Does the question meet the Pass bar?
-    criterion_type: positive
-    allows_na: false
+    - id: I8_useful
+      question: |
+        Pass: A wrong answer to this question points to a specific gap in
+          understanding.
+        Fail: The question tells the teacher little: it is a yes/no, a trivial
+          detail, or the title gives it away.
+
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
+
+    - id: I9_tone
+      question: |
+        Pass: The question's tone suits the age; sensitive content is handled
+          matter-of-factly.
+        Fail: The question dwells on a frightening detail, or is inappropriate
+          for the age.
+
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
