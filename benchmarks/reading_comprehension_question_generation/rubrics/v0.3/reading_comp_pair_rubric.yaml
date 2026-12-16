@@ -179,7 +179,7 @@ QuestionAnswerPairRubric:
 
     - id: I6_key_complete
       question: |
-        Pass: The key lists the acceptable answers; answers with the same meaning
+        Pass: The key lists all acceptable answers; answers with the same meaning
           in different words are also accepted.
         Fail: Acceptable answers are missing.
 
