@@ -94,7 +94,7 @@ def _identity(job: JudgeJob, judge_model: str) -> dict[str, Any]:
             **base,
             "pair_index": job.pair_index,
             "question": first["question"],
-            "answer": first["answer"],
+            "answers": first["answers"],
             "parse_status": first["parse_status"],
             "judge_model": judge_model,
         }

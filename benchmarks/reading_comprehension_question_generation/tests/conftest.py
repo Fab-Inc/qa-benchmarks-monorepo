@@ -161,7 +161,7 @@ def write_run_dir() -> Callable[..., Path]:
     """Return a writer for a run folder holding raw response rows per model.
 
     The rows have the fields extraction reads (``run_id``, ``model``,
-    ``benchmark_item_id``, ``call_status``, ``output``). Extraction reads each item's
+    ``benchmark_item_id``, ``call_status``, ``output``). Ex traction reads each item's
     grade from the items file, so ``config.json`` always records one: the caller's
     ``items_path`` and ``items_sha256`` when given, otherwise an items file written
     into the run folder from ``grades`` (item id to grade; any id not listed gets
@@ -250,7 +250,7 @@ JUDGING_ITEMS = [
 
 def _qa_output(*indexes: int) -> str:
     return json.dumps(
-        [{"question": f"Q{i} {{x}}?", "answer": f"A{i} é"} for i in indexes]
+        [{"question": f"Q{i} {{x}}?", "answers": [f"A{i} é"]} for i in indexes]
     )
 
 

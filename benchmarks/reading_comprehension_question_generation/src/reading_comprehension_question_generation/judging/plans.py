@@ -49,9 +49,19 @@ def _context_text(passage: str) -> str:
     return f"{CONTEXT_HEADER}\n{passage}"
 
 
+def _answer_text(pair: dict[str, Any]) -> str:
+    """One pair's answer(s): the single answer, or a bulleted list of alternatives
+    when more than one is accepted."""
+    answers = pair["answers"]
+    if len(answers) == 1:
+        return answers[0]
+    bullets = "\n".join(f"  - {answer}" for answer in answers)
+    return f"(any one of the following is correct)\n{bullets}"
+
+
 def _pair_text(pair: dict[str, Any]) -> str:
     """The text judged for one pair."""
-    return f"Question: {pair['question']}\nAnswer: {pair['answer']}"
+    return f"Question: {pair['question']}\nAnswer: {_answer_text(pair)}"
 
 
 def _set_text(pairs: list[dict[str, Any]]) -> str:
@@ -60,7 +70,8 @@ def _set_text(pairs: list[dict[str, Any]]) -> str:
     Numbering by ``pair_index`` to keep the numbers the same as in ``pairs.jsonl``.
     """
     return "\n\n".join(
-        f"Question {pair['pair_index']}: {pair['question']}\nAnswer: {pair['answer']}"
+        f"Question {pair['pair_index']}: {pair['question']}\n"
+        f"Answer: {_answer_text(pair)}"
         for pair in pairs
     )
 
