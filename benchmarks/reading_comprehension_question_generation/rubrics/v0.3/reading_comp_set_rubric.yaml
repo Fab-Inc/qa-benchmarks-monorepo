@@ -32,11 +32,11 @@ QuestionAnswerSetRubric:
                               long bed?" (His bed was too short.)
     GF   | Gap-filling      | Not stated; the text gives clues and shared
                               knowledge fills a small gap; passes the three
-                              tests: (1) not stated in the text; (2) clued: 
-                              the rater can point to the words that lead to 
+                              tests: (1) not stated in the text; (2) clued:
+                              the rater can point to the words that lead to
                               the answer; (3) bounded: the key can list every
-                              acceptable answer.. Example: "Why did Palesa 
-                              turn back to go home?" (A storm was coming; 
+                              acceptable answer.. Example: "Why did Palesa
+                              turn back to go home?" (A storm was coming;
                               clues: dark clouds, lightning.)
     OUT  | Out of scope     | Prediction, opinion, personal response,
                               summarising. Example: "What would you do if your
@@ -45,20 +45,16 @@ QuestionAnswerSetRubric:
   call_per: question
   criteria:
     # ---- Set criteria (Yes = Pass). ----
-    - id: S1_number
-      question: |
-        Pass: The number of questions is within the target range for grade
-          {grade}: {questions_per_text} questions per text.
-        Fail: The number of questions is outside the target range, whether by
-          one or by many.
-
-        Does the set meet the Pass bar?
-      criterion_type: positive
-      allows_na: false
-
+    # S1_number (pair count within the target range for the grade) is NOT a
+    # rubric criterion. It is computed deterministically by
+    # ``judging.checks.pair_count_scorer`` and folded into the set judgment's
+    # ``final_score`` as a ``MechanicalChecks:PairCount`` section. Keeping it
+    # out of the rubric avoids paying an LLM call to answer a count comparison
+    # and avoids double-counting against the pair-score divisor
+    # (``max(min_pairs, extracted)``).
     - id: S2_skill_balance
       question: |
-        Pass: The question set meets the comprehension skill mix target for 
+        Pass: The question set meets the comprehension skill mix target for
           grade {grade}: {skill_mix}
         Fail: The set misses the skill mix target.
 
@@ -88,7 +84,7 @@ QuestionAnswerSetRubric:
     - id: S5_coverage
       question: |
         Pass: Different questions draw on different parts of the text.
-        Fail:  Multiple questions focus on the same part of the text or the 
+        Fail:  Multiple questions focus on the same part of the text or the
           same one detail.
 
         Does the set meet the Pass bar?

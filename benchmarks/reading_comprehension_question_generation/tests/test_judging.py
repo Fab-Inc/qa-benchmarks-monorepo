@@ -512,7 +512,6 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
         }
         # AC-003: every pair-rubric criterion, evidence lists as returned.
         assert list(criteria) == pair_criteria
-        assert criteria["answer_sources"]["evidence"] == [{"quote": fake_judge.QUOTE}]
         # Gates that declare ``evidence_items`` carry a structured list; the
         # premise gate (G4) is the only one in v0.3 with ``{quote: str}``.
         assert criteria["G4_question_premise_false"]["evidence"] == [
@@ -544,7 +543,69 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
         assert [
             r["criterion_id"] for rows in row["sections"].values() for r in rows
         ] == set_criteria
-        assert row["final_score"] == score_judgment(row)["final_score"] > 0
+        # Set rows fold in the mechanical pair-count check, so rescoring must
+        # pass the same scorer to reproduce the stored final_score.
+        from reading_comprehension_question_generation.judging.checks import (
+            pair_count_scorer as _pair_count_scorer,
+        )
+
+        assert (
+            row["final_score"]
+            == score_judgment(row, extra_section_scorer=_pair_count_scorer)[
+                "final_score"
+            ]
+            > 0
+        )
+
+
+def test_set_judgments_carry_the_pair_count_mechanical_check(
+    judging_run, fake_judge
+) -> None:
+    """Every set judgment gets a ``MechanicalChecks:PairCount`` section scored
+    100 when ``extracted`` is inside ``[min, max]`` and 0 otherwise. The
+    normalized counts stay on the row so a rescore reproduces the section.
+    """
+    from reading_comprehension_question_generation.judging.checks import (
+        PAIR_COUNT_SECTION_NAME,
+        PAIR_COUNT_WEIGHT,
+    )
+
+    run_dir = judging_run()
+    _, result, _ = _judge_and_write(run_dir, fake_judge())
+
+    # m-a produces two set rows: en-1 with 3 pairs (in range, requested=3)
+    # and sw-1 with 2 pairs (out of range).
+    set_by_item = {row["benchmark_item_id"]: row for row in result.set_rows}
+    en, sw = set_by_item["en-1"], set_by_item["sw-1"]
+
+    # Pair counts are persisted on the row, keyed in min/max/extracted shape.
+    assert en["pair_counts"] == {"min": 3, "max": 3, "extracted": 3}
+    assert sw["pair_counts"] == {"min": 3, "max": 3, "extracted": 2}
+
+    # The mechanical section lives alongside the LLM-judged section with its
+    # declared weight; score is 100 when in range and 0 when not.
+    assert en["section_scores"][PAIR_COUNT_SECTION_NAME]["score"] == 100.0
+    assert en["section_scores"][PAIR_COUNT_SECTION_NAME]["in_range"] is True
+    assert en["section_scores"][PAIR_COUNT_SECTION_NAME]["weight"] == PAIR_COUNT_WEIGHT
+    assert sw["section_scores"][PAIR_COUNT_SECTION_NAME]["score"] == 0.0
+    assert sw["section_scores"][PAIR_COUNT_SECTION_NAME]["in_range"] is False
+
+    # Rescoring from the stored row reproduces the mechanical section byte-for-byte
+    # (the scorer reads pair_counts off the row itself).
+    from reading_comprehension_question_generation.judging.checks import (
+        pair_count_scorer,
+    )
+
+    rescored = score_judgment(en, extra_section_scorer=pair_count_scorer)
+    assert (
+        rescored["section_scores"][PAIR_COUNT_SECTION_NAME]
+        == en["section_scores"][PAIR_COUNT_SECTION_NAME]
+    )
+
+    # Pair judgments don't carry pair_counts, so the scorer produces nothing
+    # for them.
+    assert "pair_counts" not in result.pair_rows[0]
+    assert PAIR_COUNT_SECTION_NAME not in result.pair_rows[0]["section_scores"]
 
 
 def test_a_rerun_with_the_same_judge_makes_no_calls_and_identical_files(

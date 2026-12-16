@@ -11,6 +11,10 @@ from typing import Any
 from rubric_judge import CallAnswer, assemble_judgment, execute_plan, score_judgment
 from rubric_judge.resume import filter_calls
 
+from reading_comprehension_question_generation.judging.checks import (
+    pair_count_scorer,
+    pair_counts_for_status,
+)
 from reading_comprehension_question_generation.judging.inputs import JudgingInputs
 from reading_comprehension_question_generation.judging.plans import (
     JudgeJob,
@@ -109,7 +113,12 @@ def _identity(job: JudgeJob, judge_model: str) -> dict[str, Any]:
 
 
 def _judge_job(
-    job: JudgeJob, *, store: CallStore, judge_model: str, llm: JudgeLLM
+    job: JudgeJob,
+    *,
+    store: CallStore,
+    judge_model: str,
+    llm: JudgeLLM,
+    pair_counts: dict[str, int] | None = None,
 ) -> CompletedJudgeJob:
     """Reuse saved answers, run the stale calls, then assemble and score.
 
@@ -149,7 +158,13 @@ def _judge_job(
                 answers[call_key] = saved
 
     judgment = assemble_judgment(job.plan, answers)
-    scores = score_judgment(judgment)
+    # Set judgments carry the normalized {min, max, extracted} pair counts so the
+    # mechanical check in checks.py can score "did the model produce the
+    # requested number of pairs" alongside the LLM-judged sections. Pair
+    # judgments get no extra section, so the scorer returns None for them.
+    if pair_counts is not None:
+        judgment["pair_counts"] = dict(pair_counts)
+    scores = score_judgment(judgment, extra_section_scorer=pair_count_scorer)
     row = {
         **_identity(job, judge_model),
         **{field: judgment[field] for field in JUDGMENT_FIELDS},
@@ -162,6 +177,10 @@ def _judge_job(
         "final_score": scores["final_score"],
         "section_scores": scores["section_scores"],
     }
+    # Persist pair_counts on the set row so a later rescore can reproduce the
+    # mechanical check without reloading response_status.jsonl.
+    if pair_counts is not None:
+        row["pair_counts"] = dict(pair_counts)
     return CompletedJudgeJob(job, row, reused, len(stale), failed)
 
 
@@ -189,8 +208,28 @@ def judge_run(
     store = CallStore(out_dir / STORE_FILENAME, judge_model)
     jobs, passage_missing = build_judge_jobs(inputs)
 
+    # One pair-count snapshot per (model, benchmark_item_id) for the mechanical
+    # set-level check. The statuses have already been validated as one row per
+    # key in load_judging_inputs, so no collisions are possible here.
+    pair_counts_by_key: dict[tuple[str, str], dict[str, int]] = {}
+    for status in inputs.statuses:
+        counts = pair_counts_for_status(status)
+        if counts is not None:
+            pair_counts_by_key[
+                (str(status["model"]), str(status["benchmark_item_id"]))
+            ] = counts
+
     def judge(job: JudgeJob) -> CompletedJudgeJob:
-        return _judge_job(job, store=store, judge_model=judge_model, llm=llm)
+        kwargs: dict[str, Any] = {
+            "store": store,
+            "judge_model": judge_model,
+            "llm": llm,
+        }
+        if job.kind is JudgeKind.SET:
+            kwargs["pair_counts"] = pair_counts_by_key.get(
+                (job.model, job.benchmark_item_id)
+            )
+        return _judge_job(job, **kwargs)
 
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
