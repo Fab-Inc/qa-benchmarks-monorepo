@@ -20,12 +20,27 @@ QuestionAnswerSetRubric:
     The severity field is not used by scoring.
 
     Skill codes (same vocabulary as the pair rubric).
-    L   = Literal: the answer is stated in one place in the text.
-    TC  = Text-connecting: links two pieces of information.
-    GF  = Gap-filling: not stated; the text gives clues and a bounded set of
-          acceptable answers; passes the three tests (not stated, clued,
-          bounded).
-    OUT = Out of scope: prediction, opinion, personal response, summarising.
+    Code | Skill            | Definition
+    L    | Literal          | The answer is stated in one place in the text.
+                              Example: "What was too low for the man?"
+                              (His doorway.)
+    TC   | Text-connecting  | Links two pieces of information, whether in two
+                              sentences or in two clauses of one sentence
+                              (for example, a cause and its effect). Includes
+                              pronouns and related words ("doorway" and "door
+                              frame"). Example: "Why did the man make a very
+                              long bed?" (His bed was too short.)
+    GF   | Gap-filling      | Not stated; the text gives clues and shared
+                              knowledge fills a small gap; passes the three
+                              tests: (1) not stated in the text; (2) clued: 
+                              the rater can point to the words that lead to 
+                              the answer; (3) bounded: the key can list every
+                              acceptable answer.. Example: "Why did Palesa 
+                              turn back to go home?" (A storm was coming; 
+                              clues: dark clouds, lightning.)
+    OUT  | Out of scope     | Prediction, opinion, personal response,
+                              summarising. Example: "What would you do if your
+                              brother did not listen to you?"
   requires_justification: true
   call_per: question
   criteria:
@@ -43,10 +58,9 @@ QuestionAnswerSetRubric:
 
     - id: S2_skill_balance
       question: |
-        Pass: The set meets the skill mix target for grade {grade}: {skill_mix}
-        Fail: The set misses the skill mix target — for example, all literal
-          where the text offers clear links, no gap-filling at Grades 3-4
-          where clues are clear, or mostly out of scope.
+        Pass: The question set meets the comprehension skill mix target for 
+          grade {grade}: {skill_mix}
+        Fail: The set misses the skill mix target.
 
         Does the set meet the Pass bar?
       criterion_type: positive
@@ -74,7 +88,7 @@ QuestionAnswerSetRubric:
     - id: S5_coverage
       question: |
         Pass: Questions draw on the beginning, middle and end of the text.
-        Fail: Questions are clustered in one part of the text, or all on one
+        Fail: Questions are clustered in one part of the text, or focus on one
           detail.
 
         Does the set meet the Pass bar?
@@ -83,7 +97,7 @@ QuestionAnswerSetRubric:
 
     - id: S6_order
       question: |
-        Pass: Questions follow the order of the text.
+        Pass: The order of questions in the question set follows the order of the text.
         Fail: One or more questions are out of order, or the set has no order.
 
         Does the set meet the Pass bar?
