@@ -55,7 +55,7 @@ def _answer_text(pair: dict[str, Any]) -> str:
     answers = pair["answers"]
     if len(answers) == 1:
         return answers[0]
-    bullets = "\n".join(f"  - {answer}" for answer in answers)
+    bullets = "\n".join(f"- {answer}" for answer in answers)
     return f"(any one of the following is correct)\n{bullets}"
 
 

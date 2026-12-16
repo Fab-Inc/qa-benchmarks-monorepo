@@ -249,14 +249,22 @@ interrupted run picks up where it stopped.
 `judge_summary.json` scores each benchmark item (one response) on a 0–100 scale.
 
 ```text
-item score = 0.5 × sum(pair scores) / max(requested, extracted) + 0.5 × set score
+item score = 0.5 × sum(pair scores) / max(min_pairs, extracted) + 0.5 × set score
 ```
+
+`min_pairs` is the floor of the pair-count range the model was asked for (from the items
+file, by grade). Dividing by `max(min_pairs, extracted)` penalises a model that produces
+fewer pairs than the floor: each missing pair counts as 0 against the denominator.
+Overproducing above the floor is not penalised — the divisor just grows with
+`extracted`.
 
 > [!NOTE] The 0.5/0.5 weights are placeholders.
 
 - `parse_failed` and `no_pairs` items score 0.
-- `call_error` items, items with no passage, and items with a failed judgment are
-  unscored. They are counted under `benchmark_items_unscored_by_reason`.
+- `call_error` items (the generation call failed), `no_pair_range` items (the item has
+  no pair range because it is missing from the items file or has an unsupported grade),
+  items with no passage, and items with a failed judgment are unscored. They are counted
+  under `benchmark_items_unscored_by_reason`.
 - `benchmark_score` is the mean over scored items for now. It is `null` when no item is
   scored.
 
