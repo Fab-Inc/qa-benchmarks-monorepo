@@ -87,9 +87,9 @@ QuestionAnswerSetRubric:
 
     - id: S5_coverage
       question: |
-        Pass: Questions draw on the beginning, middle and end of the text.
-        Fail: Questions are clustered in one part of the text, or focus on one
-          detail.
+        Pass: Different questions draw on different parts of the text.
+        Fail:  Multiple questions focus on the same part of the text or the 
+          same one detail.
 
         Does the set meet the Pass bar?
       criterion_type: positive
