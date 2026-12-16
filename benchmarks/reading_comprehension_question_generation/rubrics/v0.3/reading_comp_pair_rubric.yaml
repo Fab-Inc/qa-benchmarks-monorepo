@@ -132,7 +132,7 @@ QuestionAnswerPairRubric:
     - id: I2c_no_text_position_references # "no page/paragraph pointers"
       question: |
         Pass: The question does not refer to the physical layout of the text 
-        (no "paragraph 2", "line 3", "on the first page").
+          (no "paragraph 2", "line 3", "on the first page").
         Fail: The question depends on the child identifying a page,
           paragraph, or line number.
 
