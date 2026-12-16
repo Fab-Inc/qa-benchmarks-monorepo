@@ -187,18 +187,7 @@ QuestionAnswerPairRubric:
       criterion_type: positive
       allows_na: false
 
-    - id: I7_background
-      question: |
-        Pass: Answering the question draws only on the text and on knowledge 
-        virtually all grade {grade} children in Kenya share.
-        Fail: Answering depends on one or more unfamiliar words or references,
-          or on knowledge many of these children lack.
-
-        Does the question meet the Pass bar?
-      criterion_type: positive
-      allows_na: false
-
-    - id: I8_useful
+    - id: I7_useful
       question: |
         Pass: A wrong answer to this question points to a specific gap in
           understanding. The question is useful to the teacher in diagnosing 
@@ -209,7 +198,7 @@ QuestionAnswerPairRubric:
       criterion_type: positive
       allows_na: false
 
-    - id: I9_tone
+    - id: I8_tone
       question: |
         Pass: The question's tone suits the age; sensitive content is handled
           matter-of-factly.
