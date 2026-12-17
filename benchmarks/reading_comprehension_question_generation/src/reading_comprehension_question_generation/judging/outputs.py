@@ -20,11 +20,15 @@ JUDGE_SUMMARY_FILENAME = "judge_summary.json"
 # Why a benchmark item has no score. `_benchmark_item_scores` checks them in the
 # order of its rules; a response whose generation call failed has nothing to judge.
 UNSCORED_CALL_ERROR = "call_error"
+UNSCORED_NO_PAIR_RANGE = "no_pair_range"
 UNSCORED_NOT_JUDGED = "not_judged"
 UNSCORED_FAILED = "failed"
 
-# The response_status.jsonl parse_status written when the generation call failed.
+# The response_status.jsonl parse_status written when the generation call failed,
+# or when the item has no pair range (not in the items file, or an unsupported
+# grade). Neither is the model's fault, so neither scores 0.0.
 CALL_ERROR_STATUS = "call_error"
+NO_PAIR_RANGE_STATUS = "no_pair_range"
 
 # Weights for aggregated pair scores and set score.
 # NOTE: we might end up with another aggregation logic than weighted average.
@@ -74,22 +78,24 @@ def _benchmark_item_scores(
     Placeholder scoring logic:
                             sum(pair scores)
     item score = 0.5 * -------------------------- + 0.5 * set score
-                        max(requested, extracted)
+                         max(min_pairs, extracted)
 
-    so requested pairs that were never extracted count as 0 and the score stays
-    within 0-100.
-
+    so pairs below the grade's minimum that were never extracted count as 0 and the
+    score stays within 0-100.
     The first rule that applies decides the item:
 
     1. no pairs extracted because the generation call failed: unscored
        (``call_error``), since there is no answer to judge;
-    2. no pairs extracted for any other reason (``parse_failed``, ``no_pairs``):
+    2. no pairs extracted because the item has no pair range (not in the items
+       file, or an unsupported grade): unscored (``no_pair_range``), since there
+       is no honest range to have judged it against;
+    3. no pairs extracted for any other reason (``parse_failed``, ``no_pairs``):
        ``0.0``, the model's loss, just as a missing pair counts as 0;
-    3. not every pair (or the set) judged, which covers a missing passage:
+    4. not every pair (or the set) judged, which covers a missing passage:
        unscored (``not_judged``);
-    4. any judgment with failed sections or no score: unscored (``failed``), so a
+    5. any judgment with failed sections or no score: unscored (``failed``), so a
        judge failure never reads as a low score;
-    5. otherwise the formula above.
+    6. otherwise the formula above.
 
     Unscored items are ``None`` and counted under their reason. Assumes one status
     row per ``(model, benchmark_item_id)``, which ``load_judging_inputs`` enforces.
@@ -104,19 +110,26 @@ def _benchmark_item_scores(
     unscored: Counter[str] = Counter()
     for status in statuses:  # iterate through benchmark item statuses
         item_id = str(status["benchmark_item_id"])
-        requested, extracted = status["requested_pairs"], status["extracted_pairs"]
+        min_pairs, extracted = status["min_pairs"], status["extracted_pairs"]
         pairs = pairs_by_item.get(item_id, [])
         set_row = set_by_item.get(item_id)
 
-        # Rules 1 and 2 use the same extracted == 0 test that keeps a response
-        # away from the judge, so every zero-pair response meets exactly one.
-        if extracted == 0 and status["parse_status"] != CALL_ERROR_STATUS:
+        # Rules 1-3 use the same extracted == 0 test that keeps a response away
+        # from the judge, so every zero-pair response meets exactly one.
+        if extracted == 0 and status["parse_status"] not in (
+            CALL_ERROR_STATUS,
+            NO_PAIR_RANGE_STATUS,
+        ):
             scores[item_id] = 0.0
             continue
 
         reason = None
         if extracted == 0:
-            reason = UNSCORED_CALL_ERROR
+            reason = (
+                UNSCORED_CALL_ERROR
+                if status["parse_status"] == CALL_ERROR_STATUS
+                else UNSCORED_NO_PAIR_RANGE
+            )
         elif len(pairs) != extracted or set_row is None:
             reason = UNSCORED_NOT_JUDGED
         elif not all(_is_scored(row) for row in [*pairs, set_row]):
@@ -126,7 +139,7 @@ def _benchmark_item_scores(
             pair_sum = sum(row["final_score"] for row in pairs)
             # extracted > 0 here, so the divisor is never 0.
             scores[item_id] = (
-                PAIR_SCORE_WEIGHT * pair_sum / max(requested, extracted)
+                PAIR_SCORE_WEIGHT * pair_sum / max(min_pairs, extracted)
                 + SET_SCORE_WEIGHT * set_row["final_score"]
             )
         else:

@@ -32,6 +32,7 @@ from reading_comprehension_question_generation.judging import (
     write_judging_outputs,
 )
 from reading_comprehension_question_generation.judging import inputs as judging_inputs
+from reading_comprehension_question_generation.pairs import extract_run
 from reading_comprehension_question_generation.utils import read_jsonl
 from rubric_judge import (
     criterion_applies,
@@ -142,7 +143,9 @@ def test_inputs_load_the_run_the_items_passages_and_both_committed_rubrics(
             "rubric_sha256": rubric_sha256(set_rubric_path),
         },
     }
-    assert len(inputs.pairs) == 8  # 3 + 2 for m-a, 3 for gone-1
+    # 3 + 2 for m-a; m-b's responses (including gone-1, not in the items file)
+    # all extract to 0 pairs.
+    assert len(inputs.pairs) == 5
     assert len(inputs.statuses) == 5
     # AC-002: the passage is the item's text_content, exactly.
     assert inputs.passages["en-1"] == (
@@ -160,8 +163,8 @@ def test_a_status_row_missing_a_field_names_the_file_line_and_field(
     path = run_dir / "response_status.jsonl"
     lines = path.read_text(encoding="utf-8").splitlines()
     row = json.loads(lines[1])
-    # requested_pairs is required too: the benchmark item score divides by it.
-    del row["requested_pairs"], row["extracted_pairs"]
+    # min_pairs is required too: the benchmark item score divides by it.
+    del row["min_pairs"], row["extracted_pairs"]
     lines[1] = json.dumps(row)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -169,7 +172,7 @@ def test_a_status_row_missing_a_field_names_the_file_line_and_field(
         load_judging_inputs(run_dir)
 
     assert str(excinfo.value) == (
-        f"{path}:2: missing field(s) requested_pairs, extracted_pairs"
+        f"{path}:2: missing field(s) min_pairs, extracted_pairs"
     )
 
 
@@ -380,16 +383,53 @@ def test_each_response_gets_one_set_plan_listing_its_pairs_by_pair_index(
 
 
 def test_pairs_whose_passage_is_missing_are_set_aside_not_planned(
-    judging_run,
+    write_run_dir, tmp_path
 ) -> None:
-    inputs = load_judging_inputs(judging_run())
+    """An item curated out of the items file after its responses were extracted
+    still has pairs in ``pairs.jsonl`` (extraction used the items file as it was
+    then). A run with no recorded items hash cannot detect that drift, so judging
+    must set those pairs aside rather than judge them against a passage that no
+    longer exists.
+    """
+    items_path = tmp_path / "items.jsonl"
+    items = [
+        {
+            "benchmark_item_id": "dropped-1",
+            "text_content": "A passage later dropped from the benchmark.",
+            "language": "English",
+            "grade": 2,
+        },
+        {
+            "benchmark_item_id": "keep-1",
+            "text_content": "A passage that stays.",
+            "language": "English",
+            "grade": 2,
+        },
+    ]
+    items_path.write_text(
+        "".join(json.dumps(item) + "\n" for item in items), encoding="utf-8"
+    )
+    output = json.dumps(
+        [{"question": f"Q{i}?", "answers": [f"A{i}"]} for i in (1, 2, 3)]
+    )
+    run_dir = write_run_dir(
+        tmp_path / "out",
+        {"m-a": [{"benchmark_item_id": "dropped-1", "output": output}]},
+        items_path=items_path,
+    )
+    extract_run(run_dir)  # dropped-1 is still in the items file here.
 
+    # Curate dropped-1 out of the benchmark; no hash was recorded, so judging
+    # cannot detect this.
+    items_path.write_text(json.dumps(items[1]) + "\n", encoding="utf-8")
+
+    inputs = load_judging_inputs(run_dir)
     jobs, passage_missing = build_judge_jobs(inputs)
 
-    assert not [j for j in jobs if j.benchmark_item_id == "gone-1"]
+    assert not [j for j in jobs if j.benchmark_item_id == "dropped-1"]
     assert [
         (p["model"], p["benchmark_item_id"], p["pair_index"]) for p in passage_missing
-    ] == [("m-b", "gone-1", 1), ("m-b", "gone-1", 2), ("m-b", "gone-1", 3)]
+    ] == [("m-a", "dropped-1", 1), ("m-a", "dropped-1", 2), ("m-a", "dropped-1", 3)]
 
 
 def test_a_repeated_pair_index_within_a_response_is_an_error(judging_run) -> None:
@@ -451,7 +491,7 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
     for row in result.pair_rows:
         assert list(row) == [
             "run_id", "model", "benchmark_item_id", "text_id", "pair_index",
-            "question", "answer", "parse_status", "judge_model", "tags",
+            "question", "answers", "parse_status", "judge_model", "tags",
             "section_weights", "sections", "failed_sections", "token_usage",
             "call_shas", "final_score", "section_scores",
         ]  # fmt: skip
@@ -806,13 +846,13 @@ def test_criteria_and_sections_added_or_removed_in_a_rubric_change_the_rows(
 # scores and pair counts that the stand-in judge cannot produce.
 
 
-def _status(item: str, requested: int, extracted: int) -> dict:
+def _status(item: str, min_pairs: int, extracted: int) -> dict:
     return {
         "run_id": "r",
         "model": "m",
         "benchmark_item_id": item,
-        "parse_status": "ok" if requested == extracted else "count_mismatch",
-        "requested_pairs": requested,
+        "parse_status": "ok" if extracted >= min_pairs else "count_mismatch",
+        "min_pairs": min_pairs,
         "extracted_pairs": extracted,
     }
 
@@ -851,23 +891,23 @@ def _model_m_summary(statuses, pair_rows, set_rows) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("requested", "expected"),
+    ("min_pairs", "expected"),
     [
-        # The spec's worked example: 0.5 * 280 / 5 + 0.5 * 70. The fifth requested
-        # pair was never extracted and counts as 0.
-        pytest.param(5, 63.0, id="spec-example-requested-above-extracted"),
-        # More pairs extracted than requested: divide by the 4 extracted, so the
-        # score stays within 0-100 (dividing by 2 would give 105).
-        pytest.param(2, 70.0, id="extracted-above-requested"),
+        # The spec's worked example: 0.5 * 280 / 5 + 0.5 * 70. The fifth pair,
+        # below the grade's minimum, was never extracted and counts as 0.
+        pytest.param(5, 63.0, id="spec-example-min-above-extracted"),
+        # More pairs extracted than the minimum: divide by the 4 extracted, so
+        # the score stays within 0-100 (dividing by 2 would give 105).
+        pytest.param(2, 70.0, id="extracted-above-min"),
     ],
 )
 def test_a_benchmark_item_score_halves_pairs_over_the_larger_count_and_the_set(
-    requested: int, expected: float
+    min_pairs: int, expected: float
 ) -> None:
     pairs = [_judged("b-1", score) for score in (80, 60, 100, 40)]
 
     summary = _model_m_summary(
-        [_status("b-1", requested, 4)], pairs, [_judged("b-1", 70)]
+        [_status("b-1", min_pairs, 4)], pairs, [_judged("b-1", 70)]
     )
 
     assert summary["benchmark_item_scores"] == {"b-1": expected}

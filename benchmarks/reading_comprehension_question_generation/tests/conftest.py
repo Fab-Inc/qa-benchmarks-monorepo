@@ -250,7 +250,7 @@ JUDGING_ITEMS = [
 
 def _qa_output(*indexes: int) -> str:
     return json.dumps(
-        [{"question": f"Q{i} {{x}}?", "answer": f"A{i} é"} for i in indexes]
+        [{"question": f"Q{i} {{x}}?", "answers": [f"A{i} é"]} for i in indexes]
     )
 
 
