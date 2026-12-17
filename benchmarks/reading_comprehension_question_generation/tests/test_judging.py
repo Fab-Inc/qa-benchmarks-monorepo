@@ -611,14 +611,15 @@ def test_set_judgments_carry_the_pair_count_mechanical_check(
     run_dir = judging_run()
     _, result, _ = _judge_and_write(run_dir, fake_judge())
 
-    # m-a produces two set rows: en-1 with 3 pairs (in range, requested=3)
-    # and sw-1 with 2 pairs (out of range).
+    # m-a produces two set rows:
+    # - en-1 (grade 2, target 3-4) with 3 pairs: in range, score 100.
+    # - sw-1 (grade 4, target 4-6) with 2 pairs: below range, score 0.
     set_by_item = {row["benchmark_item_id"]: row for row in result.set_rows}
     en, sw = set_by_item["en-1"], set_by_item["sw-1"]
 
     # Pair counts are persisted on the row, keyed in min/max/extracted shape.
-    assert en["pair_counts"] == {"min": 3, "max": 3, "extracted": 3}
-    assert sw["pair_counts"] == {"min": 3, "max": 3, "extracted": 2}
+    assert en["pair_counts"] == {"min": 3, "max": 4, "extracted": 3}
+    assert sw["pair_counts"] == {"min": 4, "max": 6, "extracted": 2}
 
     # The mechanical section lives alongside the LLM-judged section with its
     # declared weight; score is 100 when in range and 0 when not.
