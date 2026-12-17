@@ -36,7 +36,7 @@ QuestionAnswerSetRubric:
                               tests: (1) not stated in the text; (2) clued:
                               the rater can point to the words that lead to
                               the answer; (3) bounded: the key can list every
-                              acceptable answer… Example: "Why did Palesa
+                              acceptable answer. Example: "Why did Palesa
                               turn back to go home?" (A storm was coming;
                               clues: dark clouds, lightning.)
     OUT  | Out of scope     | Prediction, opinion, personal response,
