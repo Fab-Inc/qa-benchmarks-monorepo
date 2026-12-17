@@ -45,7 +45,7 @@ def test_builds_one_four_field_item_per_record_in_order(
             text_id="B-2",
             text_content="Pili aliona paka.",
             language_iso_code="sw",
-            grade=5,
+            grade=4,
             source="Some Book",
         ),
     ]
@@ -71,7 +71,7 @@ def test_builds_one_four_field_item_per_record_in_order(
             "benchmark_item_id": "B-2",
             "text_content": "Pili aliona paka.",
             "language": "Kiswahili",
-            "grade": 5,
+            "grade": 4,
         },
     ]
     assert texts_path.read_bytes() == before

@@ -19,7 +19,7 @@ from reading_comprehension_question_generation.prompts import (
 )
 from typer.testing import CliRunner
 
-THREE = json.dumps([{"question": f"Q{i}?", "answer": f"A{i}"} for i in (1, 2, 3)])
+THREE = json.dumps([{"question": f"Q{i}?", "answers": [f"A{i}"]} for i in (1, 2, 3)])
 ITEMS = [
     {
         "benchmark_item_id": "en-1",
@@ -306,8 +306,10 @@ def test_no_option_or_config_key_changes_the_pair_count(
 
     assert result.exit_code == 0, result.output
     assert len(evaluator["prompts"]) == 2
-    for prompt in evaluator["prompts"]:
-        assert "exactly 3 question and answer pairs" in prompt
+    # The two items are grade 2 and grade 4, so the ranges come from the grades only.
+    grade_2, grade_4 = evaluator["prompts"]  # item order: en-1 (2), sw-1 (4)
+    assert "between 3 and 4 question and answer pairs" in grade_2
+    assert "between 4 and 6 question and answer pairs" in grade_4
 
 
 def test_extract_pairs_reports_parse_problems_and_still_exits_zero(
@@ -439,7 +441,9 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
         "run_id", "judge_model", "rubrics", "items_file", "passage_missing", "models",
     ]  # fmt: skip
     assert summary["run_id"] == "jrun"
-    assert summary["passage_missing"] == ["gone-1"]
+    # gone-1 is not in the items file, so it was never parsed (no_pair_range),
+    # not a passage curated away after extraction; passage_missing stays empty.
+    assert summary["passage_missing"] == []
     assert list(summary["models"]) == ["m-a", "m-b"]
     pair_scores = [row["final_score"] for row in pair_rows]
     set_scores = [row["final_score"] for row in set_rows]
@@ -452,20 +456,20 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
     }
 
     def item_score(item_id: str) -> float:
-        # AC-029: 0.5 x (sum of pair scores / larger of requested and extracted)
-        # + 0.5 x set score. sw-1 extracted 2 of 3 requested, so its missing pair
-        # counts as 0 (divisor 3, not 2).
+        # AC-029: 0.5 x (sum of pair scores / larger of min_pairs and extracted)
+        # + 0.5 x set score. sw-1 (grade 4) needs at least 4 pairs but extracted
+        # only 2, so its missing pairs count as 0 (divisor 4, not 2).
         def scores(rows: list[dict]) -> list[float]:
             return [r["final_score"] for r in rows if r["benchmark_item_id"] == item_id]
 
         pairs = scores(pair_rows)
         (set_score,) = scores(set_rows)
         row = status[item_id]
-        divisor = max(row["requested_pairs"], row["extracted_pairs"])
+        divisor = max(row["min_pairs"], row["extracted_pairs"])
         return 0.5 * sum(pairs) / divisor + 0.5 * set_score
 
-    assert (status["sw-1"]["requested_pairs"], status["sw-1"]["extracted_pairs"]) == (
-        3,
+    assert (status["sw-1"]["min_pairs"], status["sw-1"]["extracted_pairs"]) == (
+        4,
         2,
     )
     m_a_items = {"en-1": item_score("en-1"), "sw-1": item_score("sw-1")}
@@ -494,16 +498,20 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
         ]  # fmt: skip
     # AC-009: zero-pair responses are counted by status, never judged.
     # AC-029: parse_failed en-1 is the model's loss and scores 0.0; call_error
-    # sw-1 is unscored under its own reason; gone-1's passage is missing, so its
-    # pairs were never judged and it is unscored as not_judged.
+    # sw-1 and no_pair_range gone-1 (not in the items file, so there's no honest
+    # range to judge it against) are each unscored under their own reason.
     # AC-030: the 0.0 item counts in the mean, so m-b scores 0.0, not null.
     assert summary["models"]["m-b"] == {
         "pairs_judged": 0,
         "sets_judged": 0,
         "pair_judgments_with_failed_sections": 0,
         "set_judgments_with_failed_sections": 0,
-        "not_judged_by_status": {"call_error": 1, "parse_failed": 1},
-        "passage_missing": {"pairs": 3, "responses": 1},
+        "not_judged_by_status": {
+            "call_error": 1,
+            "no_pair_range": 1,
+            "parse_failed": 1,
+        },
+        "passage_missing": {"pairs": 0, "responses": 0},
         "mean_pair_score": None,
         "pairs_scored": 0,
         "mean_set_score": None,
@@ -511,7 +519,7 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
         "benchmark_item_scores": {"en-1": 0.0, "gone-1": None, "sw-1": None},
         "benchmark_score": 0.0,
         "benchmark_items_scored": 1,
-        "benchmark_items_unscored_by_reason": {"call_error": 1, "not_judged": 1},
+        "benchmark_items_unscored_by_reason": {"call_error": 1, "no_pair_range": 1},
     }
     # AC-030: scored plus unscored covers every status row of each model.
     statuses = list(
@@ -524,10 +532,9 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
     assert not [row for row in pair_rows + set_rows if row["model"] == "m-b"]
     assert "Run: jrun, judge model: judge-x" in result.output
     assert "0 reused" in result.output and "0 failed" in result.output
-    assert "no passage in the items file for gone-1" in result.output
     assert "  m-a: 5 pair(s) judged (0 with failed sections)" in result.output
     assert "m-b: 0 pair(s) judged" in result.output
-    assert "not judged: call_error=1, parse_failed=1" in result.output
+    assert "not judged: call_error=1, no_pair_range=1, parse_failed=1" in result.output
     # AC-028/AC-030: each model's line gives its benchmark score and the items
     # it covers and leaves out, models in name order.
     lines = result.output.splitlines()
@@ -540,8 +547,8 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
     )
     assert m_b_line.endswith(
         "; benchmark score 0.0 over 1 benchmark item(s) scored, "
-        "2 unscored (call_error=1, not_judged=1); "
-        "not judged: call_error=1, parse_failed=1"
+        "2 unscored (call_error=1, no_pair_range=1); "
+        "not judged: call_error=1, no_pair_range=1, parse_failed=1"
     )
     assert "WARNING: passages not verified" not in result.output
 

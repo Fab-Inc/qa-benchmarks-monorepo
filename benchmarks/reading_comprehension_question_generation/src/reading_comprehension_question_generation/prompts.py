@@ -12,10 +12,74 @@ PACKAGE = "reading_comprehension_question_generation"
 PROMPTS_FILENAME = "prompts.yaml"
 DEFAULT_PROMPT_NAME = "question_generation"
 
-# How many question and answer pairs every prompt asks for, and what extraction
-# compares each response against. It is one fixed value, deliberately not a run option
-# or a per-text setting: making it configurable is a design choice to revisit later.
-NUM_PAIRS = 3
+# How many question and answer pairs a response is asked for, by the text's grade, as
+# inclusive (minimum, maximum) bounds. This is the single source: the prompt renderer,
+# the item-building grade check, the parser, and extraction all read it. It is
+# deliberately not a run option, config key, or function argument; a range follows only
+# from the grade, and changing one is a code change.
+PAIR_RANGES: dict[int, tuple[int, int]] = {
+    1: (2, 3),
+    2: (3, 4),
+    3: (3, 5),
+    4: (4, 6),
+}
+SKILL_MIX = {
+    1: (
+        "Most questions should be stated in the passage. You may add one question that "
+        "joins two ideas, but only if the two sentences are close together. Do not ask "
+        "questions that need the child to work something out."
+    ),
+    2: (
+        "Include at least one question that joins two ideas. The other questions can "
+        "be stated in the passage."
+    ),
+    3: (
+        "Include at least two questions that join two ideas, and at least one question "
+        "that needs working out. Ask the working-out question only if the passage "
+        "gives clear clues; if it does not, ask another question that joins two ideas "
+        "instead. The other questions can be stated in the passage."
+    ),
+    4: (
+        "Include at least two questions that join two ideas, and at least one question "
+        "that needs working out. Ask the working-out question only if the passage "
+        "gives clear clues; if it does not, ask another question that joins two ideas "
+        "instead. The other questions can be stated in the passage."
+    ),
+}
+
+
+class UnsupportedGradeError(ValueError):
+    """Raised when a grade has no pair range (only grades 1 to 4 are supported)."""
+
+
+def pair_range(grade: int) -> tuple[int, int]:
+    """Return the inclusive (minimum, maximum) pair count for ``grade``.
+
+    Raises ``UnsupportedGradeError`` naming the grade for anything outside 1 to 4,
+    rather than guessing a range.
+    """
+    try:
+        return PAIR_RANGES[grade]
+    except (KeyError, TypeError):
+        supported = ", ".join(str(g) for g in PAIR_RANGES)
+        raise UnsupportedGradeError(
+            f"No pair range for grade {grade!r}; supported grades: {supported}"
+        ) from None
+
+
+def skill_mix(grade: int) -> str:
+    """Return the per-grade question-mix instruction for ``grade``.
+
+    Keyed like ``PAIR_RANGES`` and raises the same ``UnsupportedGradeError`` naming the
+    grade for anything outside 1 to 4.
+    """
+    try:
+        return SKILL_MIX[grade]
+    except (KeyError, TypeError):
+        supported = ", ".join(str(g) for g in SKILL_MIX)
+        raise UnsupportedGradeError(
+            f"No skill mix for grade {grade!r}; supported grades: {supported}"
+        ) from None
 
 
 @cache
@@ -30,10 +94,13 @@ def build_generation_prompt(
 ) -> str:
     """Render the named prompt from the passage, the language name, and the grade.
 
-    The signature is deliberately just these three values: nothing else about a text
-    (title, source, and so on) can reach the prompt. The grade is shown as the number.
-    The pair count comes from the constant ``NUM_PAIRS``.
+    The signature is deliberately just these values: nothing else about a text (title,
+    source, and so on) can reach the prompt. The grade is shown as the number, and the
+    range of pairs asked for comes from ``pair_range(grade)``; a grade outside 1 to 4
+    raises ``UnsupportedGradeError`` before anything is rendered.
     """
+    min_pairs, max_pairs = pair_range(grade)
+    mix = skill_mix(grade)
     prompts = _load_prompts()
     try:
         template = prompts[prompt_name]
@@ -43,7 +110,12 @@ def build_generation_prompt(
         ) from None
     try:
         return template.format(
-            text=text, language=language, grade=grade, num_pairs=NUM_PAIRS
+            text=text,
+            language=language,
+            grade=grade,
+            min_pairs=min_pairs,
+            max_pairs=max_pairs,
+            skill_mix=mix,
         )
     except KeyError as exc:
         # A template that asks for a placeholder this renderer does not supply.
@@ -55,7 +127,7 @@ def build_generation_prompt(
 def prompt_for_item(
     prompt_name: str,
     item: Mapping[str, Any],
-    language: str,  # noqa: ARG001 - the run config's language, not the item's
+    language: str,
 ) -> str:
     """Render the prompt for one item; the harness's ``prompt_builder``.
 
