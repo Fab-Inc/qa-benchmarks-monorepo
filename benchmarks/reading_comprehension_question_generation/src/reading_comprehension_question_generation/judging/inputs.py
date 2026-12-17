@@ -18,8 +18,10 @@ from reading_comprehension_question_generation.pairs import (
 )
 from reading_comprehension_question_generation.utils import read_jsonl
 
-PAIR_RUBRIC_PATH = Path(__file__).parent.parent / "reading_comp_pair_rubric.yaml"
-SET_RUBRIC_PATH = Path(__file__).parent.parent / "reading_comp_set_rubric.yaml"
+# inputs.py lives at src/<pkg>/judging/ ; the benchmark root is three levels up.
+_RUBRIC_DIR = Path(__file__).resolve().parents[3] / "rubrics" / "v0.3"
+PAIR_RUBRIC_PATH = _RUBRIC_DIR / "reading_comp_pair_rubric.yaml"
+SET_RUBRIC_PATH = _RUBRIC_DIR / "reading_comp_set_rubric.yaml"
 
 PAIR_REQUIRED_FIELDS = (
     "run_id",
@@ -55,6 +57,10 @@ class JudgingInputs:
     items_check: dict[str, Any]
     pair_rubric: dict[str, Section]
     set_rubric: dict[str, Section]
+    # Grade (integer) by benchmark_item_id, when present on the item. Missing
+    # items are absent from the dict; the plan step treats "no grade" as a
+    # missing {grade} placeholder.
+    grades: dict[str, int] = field(default_factory=dict)
     # Rubric provenance for the summary, recorded when the rubrics are loaded:
     # {"pair"|"set": {"file": <file name>, "rubric_sha256": <hash>}}.
     rubrics: dict[str, dict[str, str]] = field(default_factory=dict)
@@ -205,7 +211,7 @@ def _check_pair_status_consistency(
 
 def _load_passages(
     run_dir: Path, items_path: Path | None
-) -> tuple[dict[str, str], dict[str, Any]]:
+) -> tuple[dict[str, str], dict[str, int], dict[str, Any]]:
     """Load passages and check the items file against the hash the run recorded.
 
     The items file is ``items_path`` if given, else the run's recorded
@@ -246,8 +252,13 @@ def _load_passages(
             f"{recorded}, current {current}."
         )
 
-    # Extract passages from items
+    # Extract passages and grades from items
     passages = {item["benchmark_item_id"]: item["text_content"] for item in items}
+    grades = {
+        item["benchmark_item_id"]: int(item["grade"])
+        for item in items
+        if item.get("grade") is not None
+    }
     items_check = {
         "items_path": str(path),
         "recorded_sha256": recorded,
@@ -255,7 +266,7 @@ def _load_passages(
         "match": (recorded == current) if recorded else None,
         "passages_verified": bool(recorded),
     }
-    return passages, items_check
+    return passages, grades, items_check
 
 
 def _load_rubric(path: Path) -> dict[str, Section]:
@@ -290,6 +301,11 @@ def load_judging_inputs(
     - question-answer pair rubric (``pair_rubric_path`` or ``PAIR_RUBRIC_PATH``)
     - question-answer set rubric (``set_rubric_path`` or ``SET_RUBRIC_PATH``)
 
+    The rubric's per-grade placeholders (``{min_pairs}``, ``{max_pairs}``,
+    ``{skill_mix}``) are derived at plan time from ``prompts.PAIR_RANGES`` and
+    ``prompts.SKILL_MIX`` rather than from a separate grade-targets file, so the
+    model-facing prompt and the judge-facing rubric share one source.
+
     Raises ``JudgingError`` on any unreadable input or an items-file hash mismatch.
     """
     pairs_path = run_dir / PAIRS_FILENAME
@@ -300,7 +316,7 @@ def load_judging_inputs(
     _check_response_homogeneity(pairs, pairs_path)
     _check_single_run_id(pairs, statuses, pairs_path, status_path)
 
-    passages, items_check = _load_passages(run_dir, items_path)
+    passages, grades, items_check = _load_passages(run_dir, items_path)
 
     pair_rubric_file = pair_rubric_path or PAIR_RUBRIC_PATH
     set_rubric_file = set_rubric_path or SET_RUBRIC_PATH
@@ -312,6 +328,7 @@ def load_judging_inputs(
         items_check=items_check,
         pair_rubric=_load_rubric(pair_rubric_file),
         set_rubric=_load_rubric(set_rubric_file),
+        grades=grades,
         # Hashed at load time, so a rubric edited during a long run is not
         # misreported in the summary.
         rubrics={

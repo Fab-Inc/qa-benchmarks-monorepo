@@ -10,6 +10,11 @@ from rubric_judge import JudgeItem, JudgePlan, plan_judgment
 from reading_comprehension_question_generation.judging.errors import JudgingError
 from reading_comprehension_question_generation.judging.inputs import JudgingInputs
 from reading_comprehension_question_generation.pairs import PAIRS_FILENAME
+from reading_comprehension_question_generation.prompts import (
+    UnsupportedGradeError,
+    judge_skill_mix,
+    pair_range,
+)
 
 # For judge instructions. Changing any of these changes every call's fingerprint,
 # so every pair and set is judged again.
@@ -76,6 +81,46 @@ def _set_text(pairs: list[dict[str, Any]]) -> str:
     )
 
 
+def _item_placeholders(item_id: str, inputs: JudgingInputs) -> dict[str, str]:
+    """Placeholder values for one benchmark item.
+
+    Derives ``{grade}``, ``{min_pairs}``, ``{max_pairs}``, and ``{skill_mix}``
+    directly from ``prompts.PAIR_RANGES`` and ``prompts.JUDGE_SKILL_MIX`` — the
+    per-grade tables that also drive the generation prompt (via ``SKILL_MIX``).
+    One source module; the rubric cannot drift from the prompt.
+
+    ``skill_mix`` substitutes the judge-facing description (what to check for),
+    not the model-facing instruction (what to produce). The two wordings live
+    side-by-side in ``prompts.py`` with an in-module assertion on matching
+    grade keys.
+
+    Raises ``JudgingError`` when the item lacks a grade or has a grade outside
+    ``PAIR_RANGES``. ``no_pair_range`` items are filtered upstream, so either
+    case reaching here means an upstream guard was bypassed; fail loudly
+    rather than render raw ``{grade}`` tokens into the judge prompt.
+    """
+    grade = inputs.grades.get(item_id)
+    if grade is None:
+        raise JudgingError(
+            f"benchmark item {item_id!r} has no grade; cannot render "
+            "per-item placeholders. The items file must carry a 'grade' field."
+        )
+    try:
+        min_pairs, max_pairs = pair_range(grade)
+        mix = judge_skill_mix(grade)
+    except UnsupportedGradeError as exc:
+        raise JudgingError(
+            f"benchmark item {item_id!r} has grade {grade!r} which is outside "
+            f"PAIR_RANGES. {exc}"
+        ) from exc
+    return {
+        "grade": str(grade),
+        "min_pairs": str(min_pairs),
+        "max_pairs": str(max_pairs),
+        "skill_mix": mix,
+    }
+
+
 def build_judge_jobs(
     inputs: JudgingInputs,
 ) -> tuple[list[JudgeJob], list[dict[str, Any]]]:
@@ -89,8 +134,11 @@ def build_judge_jobs(
         in ``pair_index`` order -> re-runs of judgments will have the same order
       - the list of question-answer pairs whose passage is missing
 
-    ``placeholders`` stays None so braces in a passage or answer reach the judge
-    verbatim; tags, system prompt and max_tokens stay at rubric_judge's defaults.
+    Per-item ``placeholders`` (``{grade}``, ``{min_pairs}``, ``{max_pairs}``,
+    ``{skill_mix}``) come from ``prompts.PAIR_RANGES``/``SKILL_MIX`` via
+    ``_item_placeholders`` and are handed to the engine so rubric criteria can
+    reference them with ``{name}`` tokens. Tags, system prompt and max_tokens
+    stay at rubric_judge's defaults.
     """
     # Group pairs by (model, benchmark_item_id) to plan judgments per response.
     responses: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -121,10 +169,15 @@ def build_judge_jobs(
 
         # build context for the passage
         context = _context_text(passage)
+        placeholders = _item_placeholders(item_id, inputs)
         for pair in qa_pairs:
             # per-pair judgment
             plan = plan_judgment(
-                JudgeItem(text=_pair_text(pair), context=context),
+                JudgeItem(
+                    text=_pair_text(pair),
+                    context=context,
+                    placeholders=placeholders,
+                ),
                 rubric=inputs.pair_rubric,
                 subject=PAIR_SUBJECT,
             )
@@ -136,7 +189,11 @@ def build_judge_jobs(
 
         # per-set judgment
         set_plan = plan_judgment(
-            JudgeItem(text=_set_text(qa_pairs), context=context),
+            JudgeItem(
+                text=_set_text(qa_pairs),
+                context=context,
+                placeholders=placeholders,
+            ),
             rubric=inputs.set_rubric,
             subject=SET_SUBJECT,
         )

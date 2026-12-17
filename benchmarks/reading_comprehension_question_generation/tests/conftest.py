@@ -10,8 +10,8 @@ import json
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
-from typing import Any, Literal, get_args, get_origin
+from types import ModuleType, NoneType, SimpleNamespace, UnionType
+from typing import Any, Literal, Union, get_args, get_origin
 
 import pytest
 import rubric_judge.engine
@@ -308,6 +308,15 @@ class FakeJudge:
         if origin is Literal:
             choices = get_args(annotation)
             return verdict if verdict in choices else choices[0]
+        if origin in (Union, UnionType):
+            # Pick the first non-None member. requires_justification adds
+            # ``Literal["Minor","Major"] | None`` for severity; sample a label.
+            non_none = next(
+                (arg for arg in get_args(annotation) if arg is not NoneType), None
+            )
+            if non_none is None:
+                return None
+            return self._sample(non_none, verdict)
         if origin is list:
             (inner,) = get_args(annotation)
             return [self._sample(inner, verdict)]

@@ -127,10 +127,11 @@ def test_inputs_load_the_run_the_items_passages_and_both_committed_rubrics(
 
     pair_rubric_path = judging_inputs.PAIR_RUBRIC_PATH
     set_rubric_path = judging_inputs.SET_RUBRIC_PATH
-    # AC-017: the committed drafts sit beside cmd.py and are the rubrics used.
+    # AC-017: the committed drafts live in rubrics/v0.3/ and are the rubrics used.
     assert pair_rubric_path.name == "reading_comp_pair_rubric.yaml"
     assert set_rubric_path.name == "reading_comp_set_rubric.yaml"
-    assert (pair_rubric_path.parent / "cmd.py").is_file()
+    assert pair_rubric_path.parent == set_rubric_path.parent
+    assert pair_rubric_path.parent.name == "v0.3"
     assert _criteria(inputs.pair_rubric) == _criteria(load_rubric(pair_rubric_path))
     assert _criteria(inputs.set_rubric) == _criteria(load_rubric(set_rubric_path))
     assert inputs.rubrics == {
@@ -196,6 +197,58 @@ def test_a_response_on_two_status_rows_is_an_error_naming_both_lines(
     assert message.endswith("already appear on line 1")
     assert repr(first["model"]) in message
     assert repr(first["benchmark_item_id"]) in message
+
+
+def test_per_item_placeholders_are_derived_from_prompts_tables(
+    judging_run, use_rubrics
+) -> None:
+    """Each item's judge placeholders come from ``prompts.PAIR_RANGES`` and
+    ``prompts.SKILL_MIX`` (the same tables the generation prompt uses). No
+    separate grade-targets file is needed; the model-facing prompt and the
+    judge-facing rubric share one source.
+    """
+    from reading_comprehension_question_generation.prompts import (
+        judge_skill_mix,
+        pair_range,
+    )
+
+    # Give one pair-rubric criterion {grade}, {min_pairs}, {max_pairs}, and
+    # {skill_mix} tokens so the engine would raise if any were missing.
+    def grade_tokens(sections) -> None:
+        sections["QuestionAnswerPairRubric"]["criteria"][1]["question"] = (
+            "Grade {grade} asks for {min_pairs}-{max_pairs} pairs: {skill_mix}"
+        )
+
+    use_rubrics(pair=grade_tokens)
+    run_dir = judging_run()
+
+    inputs = load_judging_inputs(run_dir)
+    jobs, _ = build_judge_jobs(inputs)
+
+    en_pair_jobs = [
+        j for j in jobs if j.kind is JudgeKind.PAIR and j.benchmark_item_id == "en-1"
+    ]
+    assert en_pair_jobs
+    # en-1 is grade 2 in the fixture; placeholders mirror the prompts.py tables.
+    # skill_mix comes from the judge-facing JUDGE_SKILL_MIX, not the model-facing
+    # SKILL_MIX.
+    en_min, en_max = pair_range(2)
+    assert en_pair_jobs[0].plan.item.placeholders == {
+        "grade": "2",
+        "min_pairs": str(en_min),
+        "max_pairs": str(en_max),
+        "skill_mix": judge_skill_mix(2),
+    }
+    # The engine substituted the tokens into the modified criterion's question.
+    rendered = [
+        call.prompt
+        for call in en_pair_jobs[0].plan.calls
+        if "Grade 2 asks for" in call.prompt
+    ]
+    assert rendered
+    assert (
+        f"Grade 2 asks for {en_min}-{en_max} pairs: {judge_skill_mix(2)}" in rendered[0]
+    )
 
 
 def test_rubric_path_overrides_are_used_in_place_of_the_committed_files(
@@ -345,7 +398,12 @@ def test_every_pair_gets_one_pair_plan_with_its_passage_question_and_answer(
     # One call per applicable pair-rubric criterion (call_per: question).
     assert len(job.plan.calls) == len(_applicable(inputs.pair_rubric))
     assert job.plan.item.text == "Question: Q2 {x}?\nAnswer: A2 é"
-    assert job.plan.item.placeholders is None
+    # en-1 is grade 2 in the fixture. Placeholders derive from prompts.py's
+    # PAIR_RANGES and SKILL_MIX tables, so {grade}, {min_pairs}, {max_pairs},
+    # and {skill_mix} are all present.
+    placeholders = job.plan.item.placeholders
+    assert placeholders is not None and placeholders["grade"] == "2"
+    assert set(placeholders) == {"grade", "min_pairs", "max_pairs", "skill_mix"}
     for call in job.plan.calls:
         # AC-002: passage, question and answer reach the judge verbatim.
         assert inputs.passages["en-1"] in call.prompt
@@ -467,7 +525,7 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
     judging_run, fake_judge
 ) -> None:
     run_dir = judging_run()
-    judge = fake_judge(verdicts={"set_no_repetition": "Yes"})
+    judge = fake_judge(verdicts={"S3_no_repeats": "Yes"})
     inputs = load_judging_inputs(run_dir)
     jobs, _ = build_judge_jobs(inputs)
     planned = sum(len(job.plan.calls) for job in jobs)
@@ -499,10 +557,11 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
         criteria = {
             r["criterion_id"]: r for rows in row["sections"].values() for r in rows
         }
-        # AC-003: every pair-rubric criterion, evidence lists as returned.
+        # AC-003: every pair-rubric criterion, evidence as returned.
         assert list(criteria) == pair_criteria
-        assert criteria["answer_sources"]["evidence"] == [{"quote": fake_judge.QUOTE}]
-        assert criteria["pair_skill_scope"]["evidence"] == [{"target_skill": "literal"}]
+        # Gates currently declare no ``evidence_items``, so their evidence is a
+        # free-text string rather than a structured list.
+        assert criteria["G4_question_premise_false"]["evidence"] == fake_judge.QUOTE
         assert row["failed_sections"] == []
         assert len(row["call_shas"]) == len(_applicable(inputs.pair_rubric))
         # The stored score is rubric_judge's score of the stored judgment.
@@ -529,7 +588,70 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
         assert [
             r["criterion_id"] for rows in row["sections"].values() for r in rows
         ] == set_criteria
-        assert row["final_score"] == score_judgment(row)["final_score"] > 0
+        # Set rows fold in the mechanical pair-count check, so rescoring must
+        # pass the same scorer to reproduce the stored final_score.
+        from reading_comprehension_question_generation.judging.checks import (
+            pair_count_scorer as _pair_count_scorer,
+        )
+
+        assert (
+            row["final_score"]
+            == score_judgment(row, extra_section_scorer=_pair_count_scorer)[
+                "final_score"
+            ]
+            > 0
+        )
+
+
+def test_set_judgments_carry_the_pair_count_mechanical_check(
+    judging_run, fake_judge
+) -> None:
+    """Every set judgment gets a ``MechanicalChecks:PairCount`` section scored
+    100 when ``extracted`` is inside ``[min, max]`` and 0 otherwise. The
+    normalized counts stay on the row so a rescore reproduces the section.
+    """
+    from reading_comprehension_question_generation.judging.checks import (
+        PAIR_COUNT_SECTION_NAME,
+        PAIR_COUNT_WEIGHT,
+    )
+
+    run_dir = judging_run()
+    _, result, _ = _judge_and_write(run_dir, fake_judge())
+
+    # m-a produces two set rows:
+    # - en-1 (grade 2, target 3-4) with 3 pairs: in range, score 100.
+    # - sw-1 (grade 4, target 4-6) with 2 pairs: below range, score 0.
+    set_by_item = {row["benchmark_item_id"]: row for row in result.set_rows}
+    en, sw = set_by_item["en-1"], set_by_item["sw-1"]
+
+    # Pair counts are persisted on the row, keyed in min/max/extracted shape.
+    assert en["pair_counts"] == {"min": 3, "max": 4, "extracted": 3}
+    assert sw["pair_counts"] == {"min": 4, "max": 6, "extracted": 2}
+
+    # The mechanical section lives alongside the LLM-judged section with its
+    # declared weight; score is 100 when in range and 0 when not.
+    assert en["section_scores"][PAIR_COUNT_SECTION_NAME]["score"] == 100.0
+    assert en["section_scores"][PAIR_COUNT_SECTION_NAME]["in_range"] is True
+    assert en["section_scores"][PAIR_COUNT_SECTION_NAME]["weight"] == PAIR_COUNT_WEIGHT
+    assert sw["section_scores"][PAIR_COUNT_SECTION_NAME]["score"] == 0.0
+    assert sw["section_scores"][PAIR_COUNT_SECTION_NAME]["in_range"] is False
+
+    # Rescoring from the stored row reproduces the mechanical section byte-for-byte
+    # (the scorer reads pair_counts off the row itself).
+    from reading_comprehension_question_generation.judging.checks import (
+        pair_count_scorer,
+    )
+
+    rescored = score_judgment(en, extra_section_scorer=pair_count_scorer)
+    assert (
+        rescored["section_scores"][PAIR_COUNT_SECTION_NAME]
+        == en["section_scores"][PAIR_COUNT_SECTION_NAME]
+    )
+
+    # Pair judgments don't carry pair_counts, so the scorer produces nothing
+    # for them.
+    assert "pair_counts" not in result.pair_rows[0]
+    assert PAIR_COUNT_SECTION_NAME not in result.pair_rows[0]["section_scores"]
 
 
 def test_a_rerun_with_the_same_judge_makes_no_calls_and_identical_files(
@@ -635,7 +757,7 @@ def test_a_failed_call_leaves_na_rows_is_not_saved_and_is_retried_next_run(
     judging_run, fake_judge, no_retry_sleep
 ) -> None:
     run_dir = judging_run()
-    failing = "set_order"
+    failing = "S6_order"
     inputs, result, summary = _judge_and_write(run_dir, fake_judge(fail={failing}))
     (set_section,) = inputs.set_rubric
 
@@ -738,15 +860,19 @@ def test_a_weight_only_rubric_edit_makes_no_calls_and_rescores(
             }
         )
 
+    # A few Yes verdicts so the baseline score is above zero; otherwise the
+    # weighted "No" probe has no score to move.
+    baseline = {"I1_skill_in_scope": "Yes", "I2_clear": "Yes", "I3_one_answer": "Yes"}
+
     use_rubrics(pair=add_probe)
-    _, first, first_summary = _judge_and_write(run_dir, fake_judge())
+    _, first, first_summary = _judge_and_write(run_dir, fake_judge(verdicts=baseline))
 
     def reweight(sections):
         add_probe(sections)
         list(sections.values())[-1]["criteria"][-1]["weight"] = 3.0
 
     use_rubrics(pair=reweight)
-    judge = fake_judge()
+    judge = fake_judge(verdicts=baseline)
     _, second, second_summary = _judge_and_write(run_dir, judge)
 
     # AC-025: scoring-only edits cost no judge call but change the written scores.

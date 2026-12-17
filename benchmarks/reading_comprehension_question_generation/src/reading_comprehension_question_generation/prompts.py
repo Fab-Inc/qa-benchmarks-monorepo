@@ -46,6 +46,29 @@ SKILL_MIX = {
         "instead. The other questions can be stated in the passage."
     ),
 }
+# The judge's view of the same per-grade skill-mix target. ``SKILL_MIX`` tells the
+# model what to produce in imperative language; ``JUDGE_SKILL_MIX`` describes the
+# pattern the judge is checking for. Keys must match ``SKILL_MIX``; see the
+# JUDGE_SKILL_MIX_KEYS_MATCH test below (and ``skill_mix``/``judge_skill_mix`` both
+# raise the same ``UnsupportedGradeError`` for grades outside the supported set).
+JUDGE_SKILL_MIX = {
+    1: (
+        "Mostly literal; one text-connecting question is allowed if the two sentences "
+        "it joins are close together."
+    ),
+    2: "At least one text-connecting question.",
+    3: (
+        "At least two text-connecting questions; at least one gap-filling question "
+        "where the text gives clear clues."
+    ),
+    4: (
+        "At least two text-connecting questions; at least one gap-filling question "
+        "where the text gives clear clues."
+    ),
+}
+assert set(JUDGE_SKILL_MIX) == set(SKILL_MIX), (
+    "JUDGE_SKILL_MIX keys must match SKILL_MIX keys"
+)
 
 
 class UnsupportedGradeError(ValueError):
@@ -79,6 +102,23 @@ def skill_mix(grade: int) -> str:
         supported = ", ".join(str(g) for g in SKILL_MIX)
         raise UnsupportedGradeError(
             f"No skill mix for grade {grade!r}; supported grades: {supported}"
+        ) from None
+
+
+def judge_skill_mix(grade: int) -> str:
+    """Return the judge-facing per-grade skill-mix description for ``grade``.
+
+    The judge needs a declarative description of the expected pattern (what to
+    look for), not the imperative instruction shown to the model. Same grade
+    keys as ``skill_mix``; raises ``UnsupportedGradeError`` for anything
+    outside the supported set.
+    """
+    try:
+        return JUDGE_SKILL_MIX[grade]
+    except (KeyError, TypeError):
+        supported = ", ".join(str(g) for g in JUDGE_SKILL_MIX)
+        raise UnsupportedGradeError(
+            f"No judge skill mix for grade {grade!r}; supported grades: {supported}"
         ) from None
 
 
