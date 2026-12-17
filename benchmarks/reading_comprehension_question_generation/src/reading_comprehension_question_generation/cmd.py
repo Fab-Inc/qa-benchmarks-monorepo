@@ -469,18 +469,6 @@ def judge_pairs_cmd(
             "Set rubric YAML. Defaults to the committed reading_comp_set_rubric.yaml."
         ),
     ),
-    grade_targets_path: Path | None = typer.Option(
-        None,
-        "--grade-targets-path",
-        exists=True,
-        dir_okay=False,
-        readable=True,
-        help=(
-            "YAML mapping grade -> {placeholder: value} merged with each item's "
-            "{grade}. Required when the rubric references per-grade placeholders "
-            "(v0.3 set rubric)."
-        ),
-    ),
     env_path: Path | None = typer.Option(
         None,
         "--env-path",
@@ -519,7 +507,6 @@ def judge_pairs_cmd(
             items_path,
             pair_rubric_path=pair_rubric_path,
             set_rubric_path=set_rubric_path,
-            grade_targets_path=grade_targets_path,
         )
         llm = build_judge_llm(
             judge_model,

@@ -199,49 +199,52 @@ def test_a_response_on_two_status_rows_is_an_error_naming_both_lines(
     assert repr(first["benchmark_item_id"]) in message
 
 
-def test_grade_targets_file_is_merged_into_each_items_placeholders(
-    judging_run, tmp_path, use_rubrics
+def test_per_item_placeholders_are_derived_from_prompts_tables(
+    judging_run, use_rubrics
 ) -> None:
-    """A ``--grade-targets-path`` row for the item's grade is merged alongside
-    ``{grade}`` and is available for rubric substitution.
+    """Each item's judge placeholders come from ``prompts.PAIR_RANGES`` and
+    ``prompts.SKILL_MIX`` (the same tables the generation prompt uses). No
+    separate grade-targets file is needed; the model-facing prompt and the
+    judge-facing rubric share one source.
     """
-    targets_path = tmp_path / "grade_targets.yaml"
-    targets_path.write_text(
-        "2:\n  questions_per_text: '3-4'\n  skill_mix: 'at least one TC'\n"
-        "4:\n  questions_per_text: '4-6'\n  skill_mix: 'at least two TC + one GF'\n",
-        encoding="utf-8",
+    from reading_comprehension_question_generation.prompts import (
+        pair_range,
+        skill_mix,
     )
 
-    # Give one pair-rubric criterion a {grade} token so the engine would raise
-    # if the placeholder were missing. Only the plans path is tested here;
-    # we do not run the judge.
-    def grade_token(sections) -> None:
+    # Give one pair-rubric criterion {grade}, {min_pairs}, {max_pairs}, and
+    # {skill_mix} tokens so the engine would raise if any were missing.
+    def grade_tokens(sections) -> None:
         sections["QuestionAnswerPairRubric"]["criteria"][1]["question"] = (
-            "Appropriate for grade {grade}?"
+            "Grade {grade} asks for {min_pairs}-{max_pairs} pairs: {skill_mix}"
         )
 
-    use_rubrics(pair=grade_token)
+    use_rubrics(pair=grade_tokens)
     run_dir = judging_run()
 
-    inputs = load_judging_inputs(run_dir, grade_targets_path=targets_path)
+    inputs = load_judging_inputs(run_dir)
     jobs, _ = build_judge_jobs(inputs)
 
     en_pair_jobs = [
         j for j in jobs if j.kind is JudgeKind.PAIR and j.benchmark_item_id == "en-1"
     ]
     assert en_pair_jobs
-    # en-1 is grade 2 in the fixture; both the grade and its row from the
-    # grade-targets file are present as placeholders.
+    # en-1 is grade 2 in the fixture; placeholders mirror the prompts.py tables.
+    en_min, en_max = pair_range(2)
     assert en_pair_jobs[0].plan.item.placeholders == {
         "grade": "2",
-        "questions_per_text": "3-4",
-        "skill_mix": "at least one TC",
+        "min_pairs": str(en_min),
+        "max_pairs": str(en_max),
+        "skill_mix": skill_mix(2),
     }
-    # The engine substituted {grade} into the modified criterion's question.
-    rendered_questions = [
-        call.prompt for call in en_pair_jobs[0].plan.calls if "grade" in call.prompt
+    # The engine substituted the tokens into the modified criterion's question.
+    rendered = [
+        call.prompt
+        for call in en_pair_jobs[0].plan.calls
+        if "Grade 2 asks for" in call.prompt
     ]
-    assert any("grade 2" in q for q in rendered_questions)
+    assert rendered
+    assert f"Grade 2 asks for {en_min}-{en_max} pairs: {skill_mix(2)}" in rendered[0]
 
 
 def test_rubric_path_overrides_are_used_in_place_of_the_committed_files(
@@ -391,12 +394,12 @@ def test_every_pair_gets_one_pair_plan_with_its_passage_question_and_answer(
     # One call per applicable pair-rubric criterion (call_per: question).
     assert len(job.plan.calls) == len(_applicable(inputs.pair_rubric))
     assert job.plan.item.text == "Question: Q2 {x}?\nAnswer: A2 é"
-    # en-1 is grade 2 in the fixture. Placeholders always carry {grade}; the
-    # committed grade targets add {questions_per_text} and {skill_mix} without
-    # an explicit --grade-targets-path.
+    # en-1 is grade 2 in the fixture. Placeholders derive from prompts.py's
+    # PAIR_RANGES and SKILL_MIX tables, so {grade}, {min_pairs}, {max_pairs},
+    # and {skill_mix} are all present.
     placeholders = job.plan.item.placeholders
     assert placeholders is not None and placeholders["grade"] == "2"
-    assert set(placeholders) >= {"grade", "questions_per_text", "skill_mix"}
+    assert set(placeholders) == {"grade", "min_pairs", "max_pairs", "skill_mix"}
     for call in job.plan.calls:
         # AC-002: passage, question and answer reach the judge verbatim.
         assert inputs.passages["en-1"] in call.prompt

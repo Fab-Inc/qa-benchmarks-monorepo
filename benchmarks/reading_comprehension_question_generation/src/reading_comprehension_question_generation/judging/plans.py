@@ -10,6 +10,11 @@ from rubric_judge import JudgeItem, JudgePlan, plan_judgment
 from reading_comprehension_question_generation.judging.errors import JudgingError
 from reading_comprehension_question_generation.judging.inputs import JudgingInputs
 from reading_comprehension_question_generation.pairs import PAIRS_FILENAME
+from reading_comprehension_question_generation.prompts import (
+    UnsupportedGradeError,
+    pair_range,
+    skill_mix,
+)
 
 # For judge instructions. Changing any of these changes every call's fingerprint,
 # so every pair and set is judged again.
@@ -79,18 +84,31 @@ def _set_text(pairs: list[dict[str, Any]]) -> str:
 def _item_placeholders(item_id: str, inputs: JudgingInputs) -> dict[str, str] | None:
     """Placeholder values for one benchmark item, or None if nothing to substitute.
 
-    Starts with ``{grade}`` (when the item has one), then merges the matching
-    row from ``inputs.grade_targets`` for that grade. The engine substitutes
-    these into criterion questions and section prefaces; passages and answers
-    reach the judge verbatim because they are inserted into the prompt
-    template, not through the placeholder renderer.
+    Derives ``{grade}``, ``{min_pairs}``, ``{max_pairs}``, and ``{skill_mix}``
+    directly from ``prompts.PAIR_RANGES`` and ``prompts.SKILL_MIX`` — the same
+    tables that drive the generation prompt. One source of truth; the rubric
+    and the model-facing prompt cannot drift.
+
+    Returns ``None`` when the item lacks a grade, or when the grade is outside
+    the supported range (1-4). ``no_pair_range`` items are filtered upstream,
+    so an unsupported grade reaching here means the item was accepted at
+    extraction time and should fail loudly rather than judge against bogus
+    placeholders.
     """
     grade = inputs.grades.get(item_id)
     if grade is None:
         return None
-    placeholders: dict[str, str] = {"grade": str(grade)}
-    placeholders.update(inputs.grade_targets.get(grade, {}))
-    return placeholders
+    try:
+        min_pairs, max_pairs = pair_range(grade)
+        mix = skill_mix(grade)
+    except UnsupportedGradeError:
+        return None
+    return {
+        "grade": str(grade),
+        "min_pairs": str(min_pairs),
+        "max_pairs": str(max_pairs),
+        "skill_mix": mix,
+    }
 
 
 def build_judge_jobs(
@@ -106,9 +124,11 @@ def build_judge_jobs(
         in ``pair_index`` order -> re-runs of judgments will have the same order
       - the list of question-answer pairs whose passage is missing
 
-    Per-item ``placeholders`` (``{grade}`` plus anything in ``inputs.grade_targets``)
-    are handed to the engine so rubric criteria can reference them with ``{name}``
-    tokens. Tags, system prompt and max_tokens stay at rubric_judge's defaults.
+    Per-item ``placeholders`` (``{grade}``, ``{min_pairs}``, ``{max_pairs}``,
+    ``{skill_mix}``) come from ``prompts.PAIR_RANGES``/``SKILL_MIX`` via
+    ``_item_placeholders`` and are handed to the engine so rubric criteria can
+    reference them with ``{name}`` tokens. Tags, system prompt and max_tokens
+    stay at rubric_judge's defaults.
     """
     # Group pairs by (model, benchmark_item_id) to plan judgments per response.
     responses: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)

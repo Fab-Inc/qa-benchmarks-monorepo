@@ -22,7 +22,6 @@ from reading_comprehension_question_generation.utils import read_jsonl
 _RUBRIC_DIR = Path(__file__).resolve().parents[3] / "rubrics" / "v0.3"
 PAIR_RUBRIC_PATH = _RUBRIC_DIR / "reading_comp_pair_rubric.yaml"
 SET_RUBRIC_PATH = _RUBRIC_DIR / "reading_comp_set_rubric.yaml"
-GRADE_TARGETS_PATH = _RUBRIC_DIR / "reading_comp_grade_targets.yaml"
 
 PAIR_REQUIRED_FIELDS = (
     "run_id",
@@ -65,10 +64,6 @@ class JudgingInputs:
     # Rubric provenance for the summary, recorded when the rubrics are loaded:
     # {"pair"|"set": {"file": <file name>, "rubric_sha256": <hash>}}.
     rubrics: dict[str, dict[str, str]] = field(default_factory=dict)
-    # Per-grade placeholder values the plan step merges with each item's
-    # {grade}. Keys are grade integers; values are {placeholder: value} dicts.
-    # Empty when no --grade-targets-path is given; v0.2 rubrics don't need it.
-    grade_targets: dict[int, dict[str, str]] = field(default_factory=dict)
 
 
 def _read_numbered_rows(
@@ -274,34 +269,6 @@ def _load_passages(
     return passages, grades, items_check
 
 
-def _load_grade_targets(path: Path) -> dict[int, dict[str, str]]:
-    """Load a {grade: {placeholder: value}} mapping from a YAML file.
-
-    Keys are coerced to int; values must be string-keyed string-valued dicts.
-    """
-    try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError) as exc:
-        raise JudgingError(f"Cannot load grade targets {path}: {exc}") from exc
-    if not isinstance(raw, dict):
-        raise JudgingError(f"{path}: grade targets must be a YAML mapping")
-    out: dict[int, dict[str, str]] = {}
-    for key, value in raw.items():
-        try:
-            grade = int(key)
-        except (TypeError, ValueError) as exc:
-            raise JudgingError(f"{path}: grade key {key!r} is not an integer") from exc
-        if not isinstance(value, dict) or not all(
-            isinstance(k, str) and isinstance(v, str) for k, v in value.items()
-        ):
-            raise JudgingError(
-                f"{path}: grade {grade} values must be a mapping of "
-                "placeholder name (str) to value (str)"
-            )
-        out[grade] = dict(value)
-    return out
-
-
 def _load_rubric(path: Path) -> dict[str, Section]:
     """Load a rubric, turning any load failure into a JudgingError."""
     try:
@@ -324,7 +291,6 @@ def load_judging_inputs(
     *,
     pair_rubric_path: Path | None = None,
     set_rubric_path: Path | None = None,
-    grade_targets_path: Path | None = None,
 ) -> JudgingInputs:
     """Read and validate everything needed to judge the run in ``run_dir``.
 
@@ -334,7 +300,11 @@ def load_judging_inputs(
     - items file
     - question-answer pair rubric (``pair_rubric_path`` or ``PAIR_RUBRIC_PATH``)
     - question-answer set rubric (``set_rubric_path`` or ``SET_RUBRIC_PATH``)
-    - optional grade targets (``grade_targets_path``); empty when not given
+
+    The rubric's per-grade placeholders (``{min_pairs}``, ``{max_pairs}``,
+    ``{skill_mix}``) are derived at plan time from ``prompts.PAIR_RANGES`` and
+    ``prompts.SKILL_MIX`` rather than from a separate grade-targets file, so the
+    model-facing prompt and the judge-facing rubric share one source.
 
     Raises ``JudgingError`` on any unreadable input or an items-file hash mismatch.
     """
@@ -350,10 +320,6 @@ def load_judging_inputs(
 
     pair_rubric_file = pair_rubric_path or PAIR_RUBRIC_PATH
     set_rubric_file = set_rubric_path or SET_RUBRIC_PATH
-    grade_targets_file = grade_targets_path or GRADE_TARGETS_PATH
-    grade_targets = (
-        _load_grade_targets(grade_targets_file) if grade_targets_file.exists() else {}
-    )
 
     return JudgingInputs(
         pairs=pairs,
@@ -369,5 +335,4 @@ def load_judging_inputs(
             "pair": _rubric_provenance(pair_rubric_file),
             "set": _rubric_provenance(set_rubric_file),
         },
-        grade_targets=grade_targets,
     )
