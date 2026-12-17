@@ -21,27 +21,27 @@ QuestionAnswerSetRubric:
     The severity field is not used by scoring.
 
     Skill codes (same vocabulary as the pair rubric).
-    Code | Skill            | Definition
-    L    | Literal          | The answer is stated in one place in the text.
-                              Example: "What was too low for the man?"
-                              (His doorway.)
-    TC   | Text-connecting  | Links two pieces of information, whether in two
-                              sentences or in two clauses of one sentence
-                              (for example, a cause and its effect). Includes
-                              pronouns and related words ("doorway" and "door
-                              frame"). Example: "Why did the man make a very
-                              long bed?" (His bed was too short.)
-    GF   | Gap-filling      | Not stated; the text gives clues and shared
-                              knowledge fills a small gap; passes the three
-                              tests: (1) not stated in the text; (2) clued:
-                              the rater can point to the words that lead to
-                              the answer; (3) bounded: the key can list every
-                              acceptable answer. Example: "Why did Palesa
-                              turn back to go home?" (A storm was coming;
-                              clues: dark clouds, lightning.)
-    OUT  | Out of scope     | Prediction, opinion, personal response,
-                              summarising. Example: "What would you do if your
-                              brother did not listen to you?"
+    Skill            | Definition
+    Literal          | The answer is stated in one place in the text.
+                       Example: "What was too low for the man?"
+                       (His doorway.)
+    Text-connecting  | Links two pieces of information, whether in two
+                       sentences or in two clauses of one sentence
+                       (for example, a cause and its effect). Includes
+                       pronouns and related words ("doorway" and "door
+                       frame"). Example: "Why did the man make a very
+                       long bed?" (His bed was too short.)
+    Gap-filling      | Not stated; the text gives clues and shared
+                       knowledge fills a small gap; passes the three
+                       tests: (1) not stated in the text; (2) clued:
+                       the rater can point to the words that lead to
+                       the answer; (3) bounded: the key can list every
+                       acceptable answer. Example: "Why did Palesa
+                       turn back to go home?" (A storm was coming;
+                       clues: dark clouds, lightning.)
+    Out of scope     | Prediction, opinion, personal response,
+                       summarising. Example: "What would you do if your
+                       brother did not listen to you?"
   # NOTE: this adds {justification, response, severity} to every criterion row.
   # The ``severity`` field (Minor | Major | null) is written but not read by any
   # scoring code in v0.3; only the Yes/No ``response`` drives the score.
