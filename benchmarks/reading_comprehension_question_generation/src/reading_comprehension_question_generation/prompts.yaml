@@ -56,12 +56,18 @@ question_generation: |-
   QUESTION RULES
 
   - Write each question so it sounds natural when spoken aloud: short, plain words a grade {grade} child knows, one idea per question.
-  - Each question must make sense on its own. Do not refer to paragraphs, lines or parts of the text such as "in the first paragraph" or "the text says".
+  - Write each question so it makes sense on its own. Do not refer to paragraphs, lines or parts of the text such as "in the first paragraph" or "the text says".
+  - Before writing each question, check whether the passage gives more than one correct answer. If it does, ask for one of them using wording such as "What is one…?",
+    "Name one…", "Give one reason…" or "When is one time…?".
+    Passage: "Neema carried a bag, a bottle and a ball to school."
+    Question: "What is one thing Neema carried to school?"
+    Answers: ["A bag", "A bottle", "A ball"]
 
 
   ANSWER KEY
 
-  - For each question, give the correct answer as a child might say it aloud, using only what the passage states or clearly supports. Most questions need only one answer. Add another only if an alternative answer exists.
+  - For each question, give the correct answer as a child might say it aloud, using only what the passage states or clearly supports.
+  - List each alternative correct answer as its own entry.
 
   OUTPUT FORMAT
   Return only a JSON array with between {min_pairs} and {max_pairs} objects, and nothing before or after it. Each object has a "question" string and an "answers" array of one or more strings, like this:
