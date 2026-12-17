@@ -32,7 +32,7 @@ def test_prompt_holds_the_passage_language_grade_and_a_json_array_instruction() 
     assert "Do not write the kind in your output" in flat
     # Question rules (spoken, stands alone) and the answer key; no first-person rule.
     assert "sounds natural when spoken aloud" in flat
-    assert "Each question must make sense on its own" in flat
+    assert "Write each question so it makes sense on its own" in flat
     assert "first-person" not in flat
     assert "correct answer as a child might say it aloud" in flat
     assert not [
