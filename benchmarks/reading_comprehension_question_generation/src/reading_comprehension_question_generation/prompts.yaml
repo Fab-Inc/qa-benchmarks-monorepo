@@ -57,8 +57,7 @@ question_generation: |-
 
   - Write each question so it sounds natural when spoken aloud: short, plain words a grade {grade} child knows, one idea per question.
   - Write each question so it makes sense on its own. Do not refer to paragraphs, lines or parts of the text such as "in the first paragraph" or "the text says".
-  - Before writing each question, check whether the passage gives more than one correct answer. If it does, ask for one of them using wording such as "What is one…?",
-    "Name one…", "Give one reason…" or "When is one time…?".
+  - Before writing each question, check whether the passage gives more than one correct answer. If it does, ask for one of them using wording such as "What is one…?", "Name one…", "Give one reason…" or "When is one time…?".
     Passage: "Neema carried a bag, a bottle and a ball to school."
     Question: "What is one thing Neema carried to school?"
     Answers: ["A bag", "A bottle", "A ball"]
