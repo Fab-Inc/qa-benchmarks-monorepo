@@ -510,13 +510,11 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
         criteria = {
             r["criterion_id"]: r for rows in row["sections"].values() for r in rows
         }
-        # AC-003: every pair-rubric criterion, evidence lists as returned.
+        # AC-003: every pair-rubric criterion, evidence as returned.
         assert list(criteria) == pair_criteria
-        # Gates that declare ``evidence_items`` carry a structured list; the
-        # premise gate (G4) is the only one in v0.3 with ``{quote: str}``.
-        assert criteria["G4_question_premise_false"]["evidence"] == [
-            {"quote": fake_judge.QUOTE}
-        ]
+        # Gates currently declare no ``evidence_items``, so their evidence is a
+        # free-text string rather than a structured list.
+        assert criteria["G4_question_premise_false"]["evidence"] == fake_judge.QUOTE
         assert row["failed_sections"] == []
         assert len(row["call_shas"]) == len(_applicable(inputs.pair_rubric))
         # The stored score is rubric_judge's score of the stored judgment.

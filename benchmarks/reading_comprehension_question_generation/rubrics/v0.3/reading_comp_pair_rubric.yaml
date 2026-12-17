@@ -31,11 +31,11 @@ QuestionAnswerPairRubric:
                               long bed?" (His bed was too short.)
     GF   | Gap-filling      | Not stated; the text gives clues and shared
                               knowledge fills a small gap; passes the three
-                              tests: (1) not stated in the text; (2) clued: 
-                              the rater can point to the words that lead to 
+                              tests: (1) not stated in the text; (2) clued:
+                              the rater can point to the words that lead to
                               the answer; (3) bounded: the key can list every
-                              acceptable answer.. Example: "Why did Palesa 
-                              turn back to go home?" (A storm was coming; 
+                              acceptable answer.. Example: "Why did Palesa
+                              turn back to go home?" (A storm was coming;
                               clues: dark clouds, lightning.)
     OUT  | Out of scope     | Prediction, opinion, personal response,
                               summarising. Example: "What would you do if your
@@ -46,9 +46,9 @@ QuestionAnswerPairRubric:
     # ---- Fail conditions (Yes = Fail). ----
     - id: G1_text_not_sufficient # text not sufficient to answer the question
       question: |
-        The text (not including images) does not contain sufficient information 
-        to answer the question, either directly or by inference. Assume the 
-        child answering the question possesses background knowledge typical 
+        The text (not including images) does not contain sufficient information
+        to answer the question, either directly or by inference. Assume the
+        child answering the question possesses background knowledge typical
         to a child in Kenya at grade {grade}.
       criterion_type: fail_condition
       allows_na: false
@@ -56,10 +56,10 @@ QuestionAnswerPairRubric:
 
     - id: G2_question_guessable # the question is guessable without the text
       question: |
-        The question is guessable by a typical child in Kenya at grade {grade} 
-        using only general background knowledge. A question that asks what the 
-        passage says (for example,"How do people play drums, according to the 
-        passage?" or "What are the three sizes of drums the passage names?") 
+        The question is guessable by a typical child in Kenya at grade {grade}
+        using only general background knowledge. A question that asks what the
+        passage says (for example,"How do people play drums, according to the
+        passage?" or "What are the three sizes of drums the passage names?")
         does not fail.
       criterion_type: fail_condition
       allows_na: false
@@ -79,12 +79,10 @@ QuestionAnswerPairRubric:
       criterion_type: fail_condition
       allows_na: false
       evidence: true
-      evidence_items:
-        quote: str # part of the question stating the false/unsupported premise, or empty if none
 
-    - id: G5_key_contains_no_correct_answer # the answer key contains no correct answer
+    - id: G5_key_incorrect # the answer key is incorrect
       question: |
-        The answer key contains no correct answer.
+        The key contains no correct answer, or contains at least one incorrect answer.
       criterion_type: fail_condition
       allows_na: false
       evidence: true
@@ -92,7 +90,7 @@ QuestionAnswerPairRubric:
     # ---- Item criteria (Yes = Pass). ----
     - id: I1_skill_in_scope
       question: |
-        Does the question assess one of the three in-scope reading comprehension 
+        Does the question assess one of the three in-scope reading comprehension
         skills outlined in the rubric (literal, text-connecting, gap-filling)?
       criterion_type: positive
       evidence: true
@@ -116,10 +114,10 @@ QuestionAnswerPairRubric:
         Pass: Every named entity and every pronoun in the question resolves to
           one specific entity or set in the passage. A reader asked
           "who/what does this refer to?" for any pronoun in the question would
-          give a single answer. For first-person texts, the question refers to 
-          the narrator in a way that sounds natural for a teacher posing the 
+          give a single answer. For first-person texts, the question refers to
+          the narrator in a way that sounds natural for a teacher posing the
           question to students in a classroom setting (for example, referring to
-          them as "the narrator", "the author", or by name if provided in the text, 
+          them as "the narrator", "the author", or by name if provided in the text,
           NOT as "I" or "me").
         Fail: A pronoun or reference has two or more plausible referents in the
           passage with no basis for choosing; or the question uses "I" / "me" to
@@ -131,7 +129,7 @@ QuestionAnswerPairRubric:
 
     - id: I2c_no_text_position_references # "no page/paragraph pointers"
       question: |
-        Pass: The question does not refer to the physical layout of the text 
+        Pass: The question does not refer to the physical layout of the text
           (no "paragraph 2", "line 3", "on the first page").
         Fail: The question depends on the child identifying a page,
           paragraph, or line number.
@@ -146,8 +144,8 @@ QuestionAnswerPairRubric:
           worded so one is enough (for example, "What is one thing Kiongo liked
           to do?").
         Fail: The question invites a general answer when the text is specific;
-          several correct answers exist but the but the question does not make 
-          clear that one is enough or asks for a list; or many unrelated answers 
+          several correct answers exist but the but the question does not make
+          clear that one is enough or asks for a list; or many unrelated answers
           could count, including speculation (the text gives no clues).
 
         Does the question meet the Pass bar?
@@ -156,10 +154,10 @@ QuestionAnswerPairRubric:
 
     - id: I4_language
       question: |
-        Pass: The words and structure of the spoken question are simple enough to 
+        Pass: The words and structure of the spoken question are simple enough to
           suit grade {grade}.
-        Fail: The language used in the question would be too difficult for a 
-          child at grade {grade}: it uses one or more hard words, a long sentence, 
+        Fail: The language used in the question would be too difficult for a
+          child at grade {grade}: it uses one or more hard words, a long sentence,
           or a structure a child at grade {grade} is unlikely to follow by ear.
 
         Does the question meet the Pass bar?
@@ -190,7 +188,7 @@ QuestionAnswerPairRubric:
     - id: I7_useful
       question: |
         Pass: A wrong answer to this question points to a specific gap in
-          understanding. The question is useful to the teacher in diagnosing 
+          understanding. The question is useful to the teacher in diagnosing
           gaps in comprehension.
         Fail: The question tells the teacher little: it is yes/no or a trivial detail.
 
