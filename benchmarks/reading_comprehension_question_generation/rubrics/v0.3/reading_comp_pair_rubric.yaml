@@ -166,10 +166,11 @@ QuestionAnswerPairRubric:
 
     - id: I5_oral_answer
       question: |
-        Pass: The provided answer is short and a child can say it in their own
+        Pass: The provided answers are short and a child can say them in their own
           words.
-        Fail: The expected answer is longer than needed; is a sound word or a
-          long string from the text; or needs a long description or retelling.
+        Fail: At least one of the expected answers is longer than needed; is a
+          sound word or a long string from the text; or needs a long description or
+          retelling.
 
         Does the expected answer meet the Pass bar?
       criterion_type: positive
