@@ -12,8 +12,8 @@ from reading_comprehension_question_generation.judging.inputs import JudgingInpu
 from reading_comprehension_question_generation.pairs import PAIRS_FILENAME
 from reading_comprehension_question_generation.prompts import (
     UnsupportedGradeError,
+    judge_skill_mix,
     pair_range,
-    skill_mix,
 )
 
 # For judge instructions. Changing any of these changes every call's fingerprint,
@@ -85,9 +85,14 @@ def _item_placeholders(item_id: str, inputs: JudgingInputs) -> dict[str, str] | 
     """Placeholder values for one benchmark item, or None if nothing to substitute.
 
     Derives ``{grade}``, ``{min_pairs}``, ``{max_pairs}``, and ``{skill_mix}``
-    directly from ``prompts.PAIR_RANGES`` and ``prompts.SKILL_MIX`` — the same
-    tables that drive the generation prompt. One source of truth; the rubric
-    and the model-facing prompt cannot drift.
+    directly from ``prompts.PAIR_RANGES`` and ``prompts.JUDGE_SKILL_MIX`` — the
+    per-grade tables that also drive the generation prompt (via ``SKILL_MIX``).
+    One source module; the rubric cannot drift from the prompt.
+
+    ``skill_mix`` substitutes the judge-facing description (what to check for),
+    not the model-facing instruction (what to produce). The two wordings live
+    side-by-side in ``prompts.py`` with an in-module assertion on matching
+    grade keys.
 
     Returns ``None`` when the item lacks a grade, or when the grade is outside
     the supported range (1-4). ``no_pair_range`` items are filtered upstream,
@@ -100,7 +105,7 @@ def _item_placeholders(item_id: str, inputs: JudgingInputs) -> dict[str, str] | 
         return None
     try:
         min_pairs, max_pairs = pair_range(grade)
-        mix = skill_mix(grade)
+        mix = judge_skill_mix(grade)
     except UnsupportedGradeError:
         return None
     return {

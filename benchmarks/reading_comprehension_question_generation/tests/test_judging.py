@@ -208,8 +208,8 @@ def test_per_item_placeholders_are_derived_from_prompts_tables(
     judge-facing rubric share one source.
     """
     from reading_comprehension_question_generation.prompts import (
+        judge_skill_mix,
         pair_range,
-        skill_mix,
     )
 
     # Give one pair-rubric criterion {grade}, {min_pairs}, {max_pairs}, and
@@ -230,12 +230,14 @@ def test_per_item_placeholders_are_derived_from_prompts_tables(
     ]
     assert en_pair_jobs
     # en-1 is grade 2 in the fixture; placeholders mirror the prompts.py tables.
+    # skill_mix comes from the judge-facing JUDGE_SKILL_MIX, not the model-facing
+    # SKILL_MIX.
     en_min, en_max = pair_range(2)
     assert en_pair_jobs[0].plan.item.placeholders == {
         "grade": "2",
         "min_pairs": str(en_min),
         "max_pairs": str(en_max),
-        "skill_mix": skill_mix(2),
+        "skill_mix": judge_skill_mix(2),
     }
     # The engine substituted the tokens into the modified criterion's question.
     rendered = [
@@ -244,7 +246,9 @@ def test_per_item_placeholders_are_derived_from_prompts_tables(
         if "Grade 2 asks for" in call.prompt
     ]
     assert rendered
-    assert f"Grade 2 asks for {en_min}-{en_max} pairs: {skill_mix(2)}" in rendered[0]
+    assert (
+        f"Grade 2 asks for {en_min}-{en_max} pairs: {judge_skill_mix(2)}" in rendered[0]
+    )
 
 
 def test_rubric_path_overrides_are_used_in_place_of_the_committed_files(
