@@ -29,7 +29,7 @@ def pair_count_scorer(
     legacy rows don't accidentally pick up a score for this section).
     """
     counts = judgment.get("pair_counts")
-    if not counts:
+    if counts is None:
         return None
     try:
         in_range = counts["min"] <= counts["extracted"] <= counts["max"]

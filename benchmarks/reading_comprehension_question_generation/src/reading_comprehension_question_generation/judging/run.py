@@ -12,6 +12,8 @@ from rubric_judge import CallAnswer, assemble_judgment, execute_plan, score_judg
 from rubric_judge.resume import filter_calls
 
 from reading_comprehension_question_generation.judging.checks import (
+    PAIR_COUNT_SECTION_NAME,
+    PAIR_COUNT_WEIGHT,
     pair_count_scorer,
     pair_counts_for_status,
 )
@@ -178,9 +180,15 @@ def _judge_job(
         "section_scores": scores["section_scores"],
     }
     # Persist pair_counts on the set row so a later rescore can reproduce the
-    # mechanical check without reloading response_status.jsonl.
+    # mechanical check without reloading response_status.jsonl. Also record the
+    # mechanical section's default weight in the section_weights snapshot so a
+    # YAML-driven rescore (load_weights) can override it like any other section.
     if pair_counts is not None:
         row["pair_counts"] = dict(pair_counts)
+        row["section_weights"] = {
+            **row["section_weights"],
+            PAIR_COUNT_SECTION_NAME: PAIR_COUNT_WEIGHT,
+        }
     return CompletedJudgeJob(job, row, reused, len(stale), failed)
 
 

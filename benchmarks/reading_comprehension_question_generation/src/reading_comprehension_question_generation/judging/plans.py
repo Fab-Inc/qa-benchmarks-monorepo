@@ -81,8 +81,8 @@ def _set_text(pairs: list[dict[str, Any]]) -> str:
     )
 
 
-def _item_placeholders(item_id: str, inputs: JudgingInputs) -> dict[str, str] | None:
-    """Placeholder values for one benchmark item, or None if nothing to substitute.
+def _item_placeholders(item_id: str, inputs: JudgingInputs) -> dict[str, str]:
+    """Placeholder values for one benchmark item.
 
     Derives ``{grade}``, ``{min_pairs}``, ``{max_pairs}``, and ``{skill_mix}``
     directly from ``prompts.PAIR_RANGES`` and ``prompts.JUDGE_SKILL_MIX`` — the
@@ -94,20 +94,25 @@ def _item_placeholders(item_id: str, inputs: JudgingInputs) -> dict[str, str] | 
     side-by-side in ``prompts.py`` with an in-module assertion on matching
     grade keys.
 
-    Returns ``None`` when the item lacks a grade, or when the grade is outside
-    the supported range (1-4). ``no_pair_range`` items are filtered upstream,
-    so an unsupported grade reaching here means the item was accepted at
-    extraction time and should fail loudly rather than judge against bogus
-    placeholders.
+    Raises ``JudgingError`` when the item lacks a grade or has a grade outside
+    ``PAIR_RANGES``. ``no_pair_range`` items are filtered upstream, so either
+    case reaching here means an upstream guard was bypassed; fail loudly
+    rather than render raw ``{grade}`` tokens into the judge prompt.
     """
     grade = inputs.grades.get(item_id)
     if grade is None:
-        return None
+        raise JudgingError(
+            f"benchmark item {item_id!r} has no grade; cannot render "
+            "per-item placeholders. The items file must carry a 'grade' field."
+        )
     try:
         min_pairs, max_pairs = pair_range(grade)
         mix = judge_skill_mix(grade)
-    except UnsupportedGradeError:
-        return None
+    except UnsupportedGradeError as exc:
+        raise JudgingError(
+            f"benchmark item {item_id!r} has grade {grade!r} which is outside "
+            f"PAIR_RANGES. {exc}"
+        ) from exc
     return {
         "grade": str(grade),
         "min_pairs": str(min_pairs),

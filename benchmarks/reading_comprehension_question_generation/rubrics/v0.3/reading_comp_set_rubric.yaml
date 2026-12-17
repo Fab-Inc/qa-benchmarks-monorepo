@@ -6,9 +6,10 @@
 # scoring in v0.3 but is still stored.
 #
 # Placeholders the RCQG plan step resolves before plan_judgment:
-#   {grade}              — the grade the source text assigns.
-#   {questions_per_text} — the Grades-tab target range for that grade.
-#   {skill_mix}          — the Grades-tab skill mix target for that grade.
+#   {grade}     — the grade the source text assigns.
+#   {min_pairs} — PAIR_RANGES[grade] lower bound.
+#   {max_pairs} — PAIR_RANGES[grade] upper bound.
+#   {skill_mix} — JUDGE_SKILL_MIX[grade] (the judge-facing skill mix description).
 QuestionAnswerSetRubric:
   name: Question-answer Set Criteria (v0.3)
   allows_na: false
@@ -35,12 +36,15 @@ QuestionAnswerSetRubric:
                               tests: (1) not stated in the text; (2) clued:
                               the rater can point to the words that lead to
                               the answer; (3) bounded: the key can list every
-                              acceptable answer.. Example: "Why did Palesa
+                              acceptable answer… Example: "Why did Palesa
                               turn back to go home?" (A storm was coming;
                               clues: dark clouds, lightning.)
     OUT  | Out of scope     | Prediction, opinion, personal response,
                               summarising. Example: "What would you do if your
                               brother did not listen to you?"
+  # NOTE: this adds {justification, response, severity} to every criterion row.
+  # The ``severity`` field (Minor | Major | null) is written but not read by any
+  # scoring code in v0.3; only the Yes/No ``response`` drives the score.
   requires_justification: true
   call_per: question
   criteria:
