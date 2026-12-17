@@ -77,5 +77,7 @@ as keys.
 Written by `scripts/build_benchmark_items.py` from `texts.jsonl`. One object per text
 with exactly four keys: `benchmark_item_id` (the `text_id`), `text_content`, `language`
 (the language name used in the prompt; `en` becomes `English`, `sw` becomes
-`Kiswahili`), and `grade` (the whole number from the text record). This is the file a
-run reads. Rebuild it after `texts.jsonl` changes.
+`Kiswahili`), and `grade` (the whole number from the text record). The build accepts
+only grades 1 to 4, the grades that have a pair range, and fails on any other, naming
+the `text_id` and grade. This is the file a run reads. Rebuild it after `texts.jsonl`
+changes.

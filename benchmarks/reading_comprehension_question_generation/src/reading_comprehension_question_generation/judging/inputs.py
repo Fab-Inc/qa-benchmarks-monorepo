@@ -31,7 +31,7 @@ PAIR_REQUIRED_FIELDS = (
     "text_id",
     "pair_index",
     "question",
-    "answer",
+    "answers",
     "parse_status",
 )
 STATUS_REQUIRED_FIELDS = (
@@ -39,7 +39,8 @@ STATUS_REQUIRED_FIELDS = (
     "model",
     "benchmark_item_id",
     "parse_status",
-    "requested_pairs",
+    "min_pairs",
+    "max_pairs",
     "extracted_pairs",
 )
 
