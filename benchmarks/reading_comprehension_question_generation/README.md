@@ -12,7 +12,7 @@ and the pair extraction.
 
 ## Pipeline
 
-Four commands, run from this folder
+Five commands, run from this folder
 (`benchmarks/reading_comprehension_question_generation`):
 
 ```mermaid
@@ -21,6 +21,7 @@ flowchart LR
     B -->|"build_benchmark_items.py"| C["benchmark_items.jsonl"]
     C -->|"run-generation"| D["responses"]
     D -->|"extract-pairs"| E["pairs"]
+    E -->|"judge-pairs"| F["judgments"]
 ```
 
 1. **Ingest** one language's workbook into text records:
@@ -233,18 +234,29 @@ an explicit failure status.
 
 ## Judging
 
-`judge-pairs` judges each pair with `reading_comp_pair_rubric.yaml` and each response's
-whole set with `reading_comp_set_rubric.yaml`. Responses with no extracted pairs are not
-sent to the judge. Passages come from the items file recorded in the run's
-`config.json`; use `--items-path` to point elsewhere.
-
-> [!NOTE] The committed `reading_comp_pair_rubric.yaml` and
-> `reading_comp_set_rubric.yaml` are placeholders. The actual rubric will land in a
-> later PR.
+`judge-pairs` judges each pair with the v0.3 pair rubric and each response's whole set
+with the v0.3 set rubric. Both rubrics live in [`rubrics/v0.3/`](rubrics/v0.3/)
+alongside the raw Excel source they were transcribed from. Responses with no extracted
+pairs are not sent to the judge. Passages come from the items file recorded in the run's
+`config.json`; use `--items-path` to point elsewhere. The default rubrics can be
+overridden with `--pair-rubric-path` and `--set-rubric-path` (for trying a non-default
+rubric without editing the committed files).
 
 Each judge model writes to its own folder. A rerun reuses any stored call whose judge
 prompt and model are unchanged, so editing a rubric re-judges only what it affects. An
 interrupted run picks up where it stopped.
+
+### Per-item placeholders
+
+The rubrics carry `{grade}`, `{min_pairs}`, `{max_pairs}`, and `{skill_mix}` tokens that
+the plan step resolves per benchmark item. The values come from `prompts.PAIR_RANGES`
+and `prompts.JUDGE_SKILL_MIX` — the same per-grade tables that drive the generation
+prompt (via `SKILL_MIX`). One source module; the rubric cannot drift from the prompt.
+`JUDGE_SKILL_MIX` holds the judge-facing description ("what to check for"); `SKILL_MIX`
+holds the model-facing imperative ("what to produce"). Both have the same grade keys,
+enforced by an in-module assertion.
+
+### Scoring
 
 `judge_summary.json` scores each benchmark item (one response) on a 0–100 scale.
 
@@ -258,7 +270,16 @@ fewer pairs than the floor: each missing pair counts as 0 against the denominato
 Overproducing above the floor is not penalised — the divisor just grows with
 `extracted`.
 
-> [!NOTE] The 0.5/0.5 weights are placeholders.
+The **set score** is itself a weighted blend: the LLM-judged `QuestionAnswerSetRubric`
+section (weight 1.0) plus a deterministic `MechanicalChecks:PairCount` section (weight
+0.5) that scores 100 when `extracted ∈ [min_pairs, max_pairs]` else 0. S1 (pair count in
+range) is implemented this way instead of as an LLM criterion, so the rubric doesn't pay
+an LLM call to answer a count comparison and the pair-score divisor doesn't double-count
+the same constraint. The weight is a module constant in `judging/checks.py`; see
+`PAIR_COUNT_WEIGHT`.
+
+> [!NOTE] The 0.5/0.5 pair/set weights are placeholders and `PAIR_COUNT_WEIGHT` is
+> likely to be tuned after we see more judge runs.
 
 - `parse_failed` and `no_pairs` items score 0.
 - `call_error` items (the generation call failed), `no_pair_range` items (the item has
