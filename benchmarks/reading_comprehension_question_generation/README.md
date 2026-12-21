@@ -234,8 +234,8 @@ an explicit failure status.
 
 ## Judging
 
-`judge-pairs` judges each pair with the v0.3 pair rubric and each response's whole set
-with the v0.3 set rubric. Both rubrics live in [`rubrics/v0.3/`](rubrics/v0.3/)
+`judge-pairs` judges each pair with the specified pair rubric and each response's whole
+set with the specified set rubric. Both rubrics live in [`rubrics/vX.X/`](rubrics/v0.3/)
 alongside the raw Excel source they were transcribed from. Responses with no extracted
 pairs are not sent to the judge. Passages come from the items file recorded in the run's
 `config.json`; use `--items-path` to point elsewhere. The default rubrics can be
