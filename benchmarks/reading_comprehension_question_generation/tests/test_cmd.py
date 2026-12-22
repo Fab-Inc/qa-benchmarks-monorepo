@@ -1,6 +1,10 @@
 """
-Runs go through the real shared harness with an injected fake evaluator and a temporary
-fake ``custom_models.yaml``. No provider, network, or GCS call is made.
+``create-experiment``, ``run-experiment``, ``upload-results`` and ``fetch-results``
+are thin wrappers around a ``fab-bench`` subprocess: these tests replace
+``cmd.run_fab_bench`` with a fake that records the argv it was called with and
+returns a controllable exit code, so no real subprocess, provider, network, or GCS
+call is made. ``extract-pairs`` runs for real against a fab-bench-shaped experiment
+folder written by the ``write_run_dir`` fixture.
 """
 
 import json
@@ -8,32 +12,12 @@ import sys
 from importlib.metadata import entry_points
 from pathlib import Path
 
-import phonics_benchmark.cmd as phonics_cmd
 import pytest
-import typer
 from reading_comprehension_question_generation import cmd
 from reading_comprehension_question_generation.cmd import app
-from reading_comprehension_question_generation.prompts import (
-    DEFAULT_PROMPT_NAME,
-    build_generation_prompt,
-)
 from typer.testing import CliRunner
 
 THREE = json.dumps([{"question": f"Q{i}?", "answers": [f"A{i}"]} for i in (1, 2, 3)])
-ITEMS = [
-    {
-        "benchmark_item_id": "en-1",
-        "text_content": "A hen sat.",
-        "language": "English",
-        "grade": 2,
-    },
-    {
-        "benchmark_item_id": "sw-1",
-        "text_content": "Pili aliona paka.",
-        "language": "Kiswahili",
-        "grade": 4,
-    },
-]
 
 
 @pytest.fixture()
@@ -42,14 +26,8 @@ def runner() -> CliRunner:
 
 
 @pytest.fixture()
-def items_file(tmp_path: Path) -> Path:
-    path = tmp_path / "items.jsonl"
-    path.write_text("".join(json.dumps(i) + "\n" for i in ITEMS), encoding="utf-8")
-    return path
-
-
-@pytest.fixture()
 def models_file(tmp_path: Path) -> Path:
+    """A ``custom_models.yaml``; used only by the judge-pairs tests below."""
     path = tmp_path / "custom_models.yaml"
     path.write_text(
         json.dumps({"provider-a": {"models": {"model-a": {}}}}), encoding="utf-8"
@@ -58,79 +36,21 @@ def models_file(tmp_path: Path) -> Path:
 
 
 @pytest.fixture()
-def evaluator(monkeypatch):
-    """Route the command's harness call through a controllable fake evaluator.
+def fake_run_fab_bench(monkeypatch) -> tuple[list[list[str]], dict]:
+    """Replace ``cmd.run_fab_bench`` with a fake that records argv and never shells out.
 
-    ``state["output"]`` is what the fake model returns; ``state["prompts"]`` records
-    every prompt it was called with.
+    Returns ``(calls, state)``: ``calls`` collects each invocation's argv list;
+    ``state["exit_code"]`` (default 0) is what the fake returns next.
     """
-    state = {"output": THREE, "prompts": []}
+    calls: list[list[str]] = []
+    state = {"exit_code": 0}
 
-    def fake(_config, _model, _item, prompt):
-        state["prompts"].append(prompt)
-        return {"output": state["output"]}
+    def fake(args: list[str]) -> int:
+        calls.append(list(args))
+        return state["exit_code"]
 
-    real_execute_run = phonics_cmd.execute_run
-    monkeypatch.setattr(
-        phonics_cmd,
-        "execute_run",
-        lambda config, **kwargs: real_execute_run(config, evaluator=fake, **kwargs),
-    )
-    return state
-
-
-def _options_args(
-    tmp_path: Path,
-    items_file: Path,
-    models_file: Path,
-    *extra: str,
-    with_items_path: bool = True,
-):
-    args = [
-        "run-generation",
-        "--language",
-        "english",
-        "--models",
-        "model-a",
-        "--run-id",
-        "opt-run",
-        "--output-dir",
-        str(tmp_path / "out"),
-        "--custom-models-path",
-        str(models_file),
-        "--skip-models-download",
-        "--model-workers",
-        "1",
-        *extra,
-    ]
-    if with_items_path:
-        args += ["--items-path", str(items_file)]
-    return args
-
-
-def _write_config(tmp_path, models_file, **overrides) -> Path:
-    config = {
-        "run_id": "cfg-run",
-        "language": "english",
-        "items_path": "items.jsonl",
-        "output_dir": "out",
-        "models": ["model-a"],
-        "custom_models_path": str(models_file),
-        "model_workers": 1,
-        **overrides,
-    }
-    path = tmp_path / "run.json"
-    path.write_text(json.dumps(config), encoding="utf-8")
-    return path
-
-
-def _rows(run_dir: Path) -> list[dict]:
-    return [
-        json.loads(line)
-        for path in sorted((run_dir / "responses").glob("*.jsonl"))
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
+    monkeypatch.setattr(cmd, "run_fab_bench", fake)
+    return calls, state
 
 
 def test_both_console_scripts_resolve_to_main_and_help_lists_the_commands(
@@ -147,6 +67,7 @@ def test_both_console_scripts_resolve_to_main_and_help_lists_the_commands(
         "rcqg": target,
     }
 
+    # Invoked with no subcommand, setup() prints the help and exits 0 (not an error).
     assert "Usage:" in runner.invoke(app).output
     monkeypatch.setattr(sys, "argv", ["rcqg", "--help"])
     with pytest.raises(SystemExit) as exit_info:
@@ -154,199 +75,264 @@ def test_both_console_scripts_resolve_to_main_and_help_lists_the_commands(
     assert exit_info.value.code == 0
     help_text = capsys.readouterr().out
     for command in (
-        "run-generation",
+        "create-experiment",
+        "run-experiment",
         "extract-pairs",
+        "judge-pairs",
         "upload-results",
         "fetch-results",
     ):
         assert command in help_text
 
 
-def test_run_from_options_writes_the_standard_layout_with_run_time_prompts(
-    runner, tmp_path, monkeypatch, evaluator, models_file, items_file
+def test_create_experiment_builds_fab_bench_argv_and_forwards_the_exit_code(
+    runner, fake_run_fab_bench
 ) -> None:
-    # The default items path is data/<language>/benchmark_items.jsonl, so point the
-    # data root at tmp_path and omit --items-path.
-    monkeypatch.setattr(cmd, "DEFAULT_DATA_ROOT", tmp_path / "data")
-    (tmp_path / "data" / "english").mkdir(parents=True)
-    (tmp_path / "data" / "english" / "benchmark_items.jsonl").write_bytes(
-        items_file.read_bytes()
-    )
-    args = _options_args(tmp_path, items_file, models_file, with_items_path=False)
+    calls, state = fake_run_fab_bench
 
-    result = runner.invoke(app, args)
-
-    assert result.exit_code == 0, result.output
-    run_dir = tmp_path / "out" / "opt-run"
-    for name in ("config.json", "log.json", "responses/responses_model-a.jsonl"):
-        assert (run_dir / name).is_file(), name
-    rows = {r["benchmark_item_id"]: r for r in _rows(run_dir)}
-    assert set(rows) == {"en-1", "sw-1"}
-    for item in ITEMS:
-        row = rows[item["benchmark_item_id"]]
-        assert row["task"] == "question-generation"
-        assert row["language"] == "english"  # the run's data folder, not the item's
-        assert row["prompt"] == build_generation_prompt(
-            DEFAULT_PROMPT_NAME, item["text_content"], item["language"], item["grade"]
-        )
-    assert "Kiswahili" in rows["sw-1"]["prompt"]
-    assert "grade 4 learners" in rows["sw-1"]["prompt"]
-    assert "prompt" not in items_file.read_text(encoding="utf-8")
-
-
-def test_run_from_a_config_file_uses_the_default_prompt_name(
-    runner, tmp_path, evaluator, models_file, items_file
-) -> None:
-    config_path = _write_config(tmp_path, models_file)
-
-    result = runner.invoke(
-        app, ["run-generation", "--config", str(config_path), "--skip-models-download"]
-    )
-
-    assert result.exit_code == 0, result.output
-    rows = _rows(tmp_path / "out" / "cfg-run")
-    assert len(rows) == 2
-    assert {r["prompt_name"] for r in rows} == {"question_generation"}
-    assert {r["task"] for r in rows} == {"question-generation"}
-
-
-def test_an_identical_rerun_uses_the_cache(
-    runner, tmp_path, evaluator, models_file, items_file
-) -> None:
-    args = _options_args(tmp_path, items_file, models_file)
-    assert runner.invoke(app, args).exit_code == 0
-    assert len(evaluator["prompts"]) == 2
-
-    second = runner.invoke(app, args)
-
-    assert second.exit_code == 0, second.output
-    assert len(evaluator["prompts"]) == 2
-
-
-def test_force_reruns_every_pair(
-    runner, tmp_path, evaluator, models_file, items_file
-) -> None:
-    assert (
-        runner.invoke(app, _options_args(tmp_path, items_file, models_file)).exit_code
-        == 0
-    )
-
-    forced = runner.invoke(
-        app, _options_args(tmp_path, items_file, models_file, "--force")
-    )
-
-    assert forced.exit_code == 0, forced.output
-    assert len(evaluator["prompts"]) == 4
-
-
-def test_retry_errors_reruns_only_the_failed_rows(
-    runner, tmp_path, evaluator, models_file, items_file
-) -> None:
-    evaluator["output"] = ""
-    failed = runner.invoke(app, _options_args(tmp_path, items_file, models_file))
-    assert failed.exit_code == 1
-    assert {r["call_status"] for r in _rows(tmp_path / "out" / "opt-run")} == {"error"}
-
-    evaluator["output"] = THREE
-    retried = runner.invoke(
-        app, _options_args(tmp_path, items_file, models_file, "--retry-errors")
-    )
-
-    assert retried.exit_code == 0, retried.output
-    assert len(evaluator["prompts"]) == 4  # 2 failed calls, then 2 retried calls
-    assert {r["call_status"] for r in _rows(tmp_path / "out" / "opt-run")} == {
-        "success"
-    }
-
-
-def test_a_task_key_in_the_config_is_rejected(
-    runner, tmp_path, evaluator, models_file, items_file
-) -> None:
-    config_path = _write_config(tmp_path, models_file, task="something-else")
-
-    result = runner.invoke(
-        app, ["run-generation", "--config", str(config_path), "--skip-models-download"]
-    )
-
-    assert result.exit_code == 1
-    assert "'task' is selected by the CLI command" in result.output
-
-
-def test_a_run_without_models_is_a_readable_error(
-    runner, tmp_path, evaluator, items_file
-) -> None:
-    result = runner.invoke(
+    minimal = runner.invoke(
         app,
         [
-            "run-generation",
-            "--language",
-            "english",
-            "--items-path",
-            str(items_file),
-            "--skip-models-download",
+            "create-experiment",
+            "--inputs",
+            "data/english/inputs.jsonl",
+            "--dest",
+            "outputs/exp",
+            "--max-tokens",
+            "1000",
         ],
     )
 
-    assert result.exit_code == 1
-    assert "ERROR:" in result.output
-    assert "Traceback" not in result.output
+    assert minimal.exit_code == 0, minimal.output
+    assert calls == [
+        [
+            "create-experiment",
+            "--inputs",
+            "data/english/inputs.jsonl",
+            "--dest",
+            "outputs/exp",
+            "--benchmark",
+            cmd.BENCHMARK_NAME,
+            "--max-tokens",
+            "1000",
+        ]
+    ]
 
-
-def test_no_option_or_config_key_changes_the_pair_count(
-    runner, tmp_path, evaluator, models_file, items_file
-) -> None:
-    command = typer.main.get_group(app).commands["run-generation"]
-    option_names = {name for p in command.params for name in p.opts}
-    assert not [n for n in option_names if "pair" in n or "num" in n or "count" in n]
-
-    config_path = _write_config(tmp_path, models_file, num_pairs=7, pair_count=7)
-    result = runner.invoke(
-        app, ["run-generation", "--config", str(config_path), "--skip-models-download"]
+    calls.clear()
+    state["exit_code"] = 2
+    full = runner.invoke(
+        app,
+        [
+            "create-experiment",
+            "--inputs",
+            "in.jsonl",
+            "--dest",
+            "gs://bucket/exp",
+            "--max-tokens",
+            "none",
+            "--experiment-id",
+            "exp-1",
+            "--copy-images",
+            "--dry-run",
+        ],
     )
 
-    assert result.exit_code == 0, result.output
-    assert len(evaluator["prompts"]) == 2
-    # The two items are grade 2 and grade 4, so the ranges come from the grades only.
-    grade_2, grade_4 = evaluator["prompts"]  # item order: en-1 (2), sw-1 (4)
-    assert "between 3 and 4 question and answer pairs" in grade_2
-    assert "between 4 and 6 question and answer pairs" in grade_4
+    assert full.exit_code == 2
+    assert calls == [
+        [
+            "create-experiment",
+            "--inputs",
+            "in.jsonl",
+            "--dest",
+            "gs://bucket/exp",
+            "--benchmark",
+            cmd.BENCHMARK_NAME,
+            "--max-tokens",
+            "none",
+            "--experiment-id",
+            "exp-1",
+            "--copy-images",
+            "--dry-run",
+        ]
+    ]
+
+
+def test_run_experiment_builds_fab_bench_argv_and_forwards_the_exit_code(
+    runner, fake_run_fab_bench
+) -> None:
+    calls, state = fake_run_fab_bench
+
+    minimal = runner.invoke(app, ["run-experiment", "--config", "run.json"])
+
+    assert minimal.exit_code == 0, minimal.output
+    assert calls == [["run", "--config", "run.json"]]
+
+    calls.clear()
+    state["exit_code"] = 1
+    full = runner.invoke(
+        app,
+        [
+            "run-experiment",
+            "--config",
+            "run.json",
+            "--retry-errors",
+            "--model-workers",
+            "3",
+            "--dry-run",
+        ],
+    )
+
+    assert full.exit_code == 1
+    assert calls == [
+        [
+            "run",
+            "--config",
+            "run.json",
+            "--retry-errors",
+            "--model-workers",
+            "3",
+            "--dry-run",
+        ]
+    ]
+
+    calls.clear()
+    state["exit_code"] = 0
+    forced = runner.invoke(app, ["run-experiment", "--config", "run.json", "--force"])
+
+    assert forced.exit_code == 0, forced.output
+    assert calls == [["run", "--config", "run.json", "--force"]]
+
+
+def test_upload_results_requires_an_existing_source_and_forwards_the_exit_code(
+    runner, fake_run_fab_bench, tmp_path
+) -> None:
+    calls, state = fake_run_fab_bench
+    source = tmp_path / "exp"
+    source.mkdir()
+
+    ok = runner.invoke(
+        app, ["upload-results", "--source", str(source), "--dest", "gs://bucket/exp"]
+    )
+
+    assert ok.exit_code == 0, ok.output
+    assert calls == [["upload-experiment", str(source), "gs://bucket/exp"]]
+
+    calls.clear()
+    state["exit_code"] = 1
+    failed = runner.invoke(
+        app, ["upload-results", "--source", str(source), "--dest", "gs://bucket/exp"]
+    )
+
+    assert failed.exit_code == 1
+    assert calls == [["upload-experiment", str(source), "gs://bucket/exp"]]
+
+    calls.clear()
+    missing = runner.invoke(
+        app,
+        [
+            "upload-results",
+            "--source",
+            str(tmp_path / "does-not-exist"),
+            "--dest",
+            "gs://bucket/exp",
+        ],
+    )
+
+    assert missing.exit_code != 0 and missing.exit_code != 1
+    assert calls == []  # the missing-source call never reached run_fab_bench
+
+
+def test_fetch_results_builds_fab_bench_argv_and_forwards_the_exit_code(
+    runner, fake_run_fab_bench, tmp_path
+) -> None:
+    calls, state = fake_run_fab_bench
+    dest = tmp_path / "local"
+
+    minimal = runner.invoke(
+        app, ["fetch-results", "--experiment", "gs://bucket/exp", "--dest", str(dest)]
+    )
+
+    assert minimal.exit_code == 0, minimal.output
+    assert calls == [
+        ["fetch-results", "--experiment", "gs://bucket/exp", "--dest", str(dest)]
+    ]
+
+    calls.clear()
+    state["exit_code"] = 3
+    with_model = runner.invoke(
+        app,
+        [
+            "fetch-results",
+            "--experiment",
+            "gs://bucket/exp",
+            "--dest",
+            str(dest),
+            "--model",
+            "model-a",
+        ],
+    )
+
+    assert with_model.exit_code == 3
+    assert calls == [
+        [
+            "fetch-results",
+            "--experiment",
+            "gs://bucket/exp",
+            "--dest",
+            str(dest),
+            "--model",
+            "model-a",
+        ]
+    ]
 
 
 def test_extract_pairs_reports_parse_problems_and_still_exits_zero(
     runner, tmp_path, write_run_dir
 ) -> None:
-    out = tmp_path / "out"
-    out.mkdir()
-    write_run_dir(
-        out,
+    experiment_dir = write_run_dir(
+        tmp_path,
         {
             "good": [{"benchmark_item_id": "i-1", "output": THREE}],
             "bad": [{"benchmark_item_id": "i-1", "output": "no json"}],
         },
-        run_id="r1",
     )
+    items_path = experiment_dir / "items.jsonl"
 
     result = runner.invoke(
-        app, ["extract-pairs", "--run-id", "r1", "--output-dir", str(out)]
+        app,
+        [
+            "extract-pairs",
+            "--experiment-dir",
+            str(experiment_dir),
+            "--items-path",
+            str(items_path),
+        ],
     )
 
     assert result.exit_code == 0, result.output
     assert "good: 1 response(s), 3 pair(s); ok=1" in result.output
     assert "bad: 1 response(s), 0 pair(s); parse_failed=1" in result.output
     for name in ("pairs.jsonl", "response_status.jsonl", "extraction_summary.json"):
-        assert (out / "r1" / name).is_file()
+        assert (experiment_dir / name).is_file()
 
 
-def test_extract_pairs_needs_a_run_to_read(runner) -> None:
-    result = runner.invoke(app, ["extract-pairs"])
+def test_extract_pairs_for_an_experiment_without_responses_is_a_readable_error(
+    runner, tmp_path
+) -> None:
+    experiment_dir = tmp_path / "exp"
+    experiment_dir.mkdir()
+    items_path = tmp_path / "items.jsonl"
+    items_path.write_text("", encoding="utf-8")
 
-    assert result.exit_code == 1
-    assert "give --run-dir, or --run-id with --output-dir" in result.output
-
-
-def test_extract_pairs_for_a_missing_run_is_a_readable_error(runner, tmp_path) -> None:
     result = runner.invoke(
-        app, ["extract-pairs", "--run-id", "nope", "--output-dir", str(tmp_path)]
+        app,
+        [
+            "extract-pairs",
+            "--experiment-dir",
+            str(experiment_dir),
+            "--items-path",
+            str(items_path),
+        ],
     )
 
     assert result.exit_code == 1
@@ -354,25 +340,72 @@ def test_extract_pairs_for_a_missing_run_is_a_readable_error(runner, tmp_path) -
     assert "Traceback" not in result.output
 
 
-def test_results_dest_is_forwarded_to_the_run_config(
-    runner, tmp_path, monkeypatch, models_file, items_file
+def test_extract_pairs_warns_when_the_items_file_is_stale(
+    runner, tmp_path, write_run_dir
 ) -> None:
-    seen = {}
-
-    def fake_sync(run_config, **kwargs):
-        seen["config"] = run_config
-        return {"error_count": 0}
-
-    monkeypatch.setattr(cmd, "_execute_with_optional_sync", fake_sync)
-    monkeypatch.setattr(cmd, "_echo_run_output", lambda output: None)
-    dest = "gs://example-bucket/rcqg/runs/opt-run/"
+    experiment_dir = write_run_dir(
+        tmp_path,
+        {"m": [{"benchmark_item_id": "i-1", "output": THREE}]},
+        inputs_sha256="not-the-current-hash",
+    )
+    items_path = experiment_dir / "items.jsonl"
 
     result = runner.invoke(
-        app, _options_args(tmp_path, items_file, models_file, "--results-dest", dest)
+        app,
+        [
+            "extract-pairs",
+            "--experiment-dir",
+            str(experiment_dir),
+            "--items-path",
+            str(items_path),
+        ],
     )
 
     assert result.exit_code == 0, result.output
-    assert seen["config"].results_dest == dest
+    assert "WARNING: the items file has changed since the experiment" in result.output
+
+
+def test_extract_pairs_reports_the_total_count_with_no_pair_range(
+    runner, tmp_path, write_run_dir
+) -> None:
+    items = tmp_path / "items.jsonl"
+    items.write_text(
+        json.dumps(
+            {
+                "benchmark_item_id": "i-1",
+                "text_content": "A passage.",
+                "language": "English",
+                "grade": 2,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    experiment_dir = write_run_dir(
+        tmp_path,
+        {
+            "m": [
+                {"benchmark_item_id": "i-1", "output": THREE},
+                {"benchmark_item_id": "zz", "output": THREE},
+            ]
+        },
+        items_path=items,
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "extract-pairs",
+            "--experiment-dir",
+            str(experiment_dir),
+            "--items-path",
+            str(items),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "1 response(s) have no pair range" in result.output
+    assert "status_detail" in result.output
 
 
 # --- judge-pairs ------------------------------------------------------------------
@@ -400,8 +433,17 @@ def judge_llm(monkeypatch, fake_judge):
     return state
 
 
-def _judge_args(run_dir: Path, *extra: str) -> list[str]:
-    return ["judge-pairs", "--run-dir", str(run_dir), "--judge-model", JUDGE, *extra]
+def _judge_args(run_dir: Path, items_path: Path, *extra: str) -> list[str]:
+    return [
+        "judge-pairs",
+        "--run-dir",
+        str(run_dir),
+        "--items-path",
+        str(items_path),
+        "--judge-model",
+        JUDGE,
+        *extra,
+    ]
 
 
 def _tree_bytes(root: Path) -> dict[str, bytes]:
@@ -412,12 +454,42 @@ def _tree_bytes(root: Path) -> dict[str, bytes]:
     }
 
 
+def test_judge_pairs_resolves_run_dir_from_run_id_and_output_dir_or_errors_with_neither(
+    runner, judging_run, judge_llm
+) -> None:
+    """``judge-pairs``'s own ``--run-id``/``--output-dir``/``--run-dir`` plumbing
+    (``cmd._resolve_run_dir``), unrelated to the fab-bench field rename above."""
+    run_dir, items_path = judging_run()
+
+    via_run_id = runner.invoke(
+        app,
+        [
+            "judge-pairs",
+            "--run-id",
+            run_dir.name,
+            "--output-dir",
+            str(run_dir.parent),
+            "--items-path",
+            str(items_path),
+            "--judge-model",
+            JUDGE,
+        ],
+    )
+    assert via_run_id.exit_code == 0, via_run_id.output
+
+    neither = runner.invoke(
+        app, ["judge-pairs", "--items-path", str(items_path), "--judge-model", JUDGE]
+    )
+    assert neither.exit_code == 1
+    assert "give --run-dir, or --run-id with --output-dir" in neither.output
+
+
 def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
     runner, judging_run, judge_llm
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
 
-    result = runner.invoke(app, _judge_args(run_dir, "--workers", "2"))
+    result = runner.invoke(app, _judge_args(run_dir, items_path, "--workers", "2"))
 
     assert result.exit_code == 0, result.output
     out = run_dir / "judgments" / JUDGE
@@ -438,9 +510,10 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
     # The exact dicts below also prove benchmark_score is the only aggregate of
     # a model's benchmark item scores.
     assert list(summary) == [
-        "run_id", "judge_model", "rubrics", "items_file", "passage_missing", "models",
+        "experiment_id", "judge_model", "rubrics", "items_file", "passage_missing",
+        "models",
     ]  # fmt: skip
-    assert summary["run_id"] == "jrun"
+    assert summary["experiment_id"] == "jrun"
     # gone-1 is not in the items file, so it was never parsed (no_pair_range),
     # not a passage curated away after extraction; passage_missing stays empty.
     assert summary["passage_missing"] == []
@@ -556,10 +629,10 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
 def test_judge_pairs_writes_only_under_judgments_and_keeps_the_run_files(
     runner, judging_run, judge_llm
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     before = _tree_bytes(run_dir)
 
-    result = runner.invoke(app, _judge_args(run_dir))
+    result = runner.invoke(app, _judge_args(run_dir, items_path))
 
     assert result.exit_code == 0, result.output
     after = _tree_bytes(run_dir)
@@ -580,10 +653,10 @@ def test_judge_pairs_writes_only_under_judgments_and_keeps_the_run_files(
 def test_judge_pairs_exits_zero_and_counts_judge_calls_that_failed(
     runner, judging_run, judge_llm, no_retry_sleep
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     judge_llm["judge"].fail = {"set_coverage"}
 
-    result = runner.invoke(app, _judge_args(run_dir))
+    result = runner.invoke(app, _judge_args(run_dir, items_path))
 
     # AC-010: failed judge calls do not stop the run or fail the command.
     assert result.exit_code == 0, result.output
@@ -596,10 +669,10 @@ def test_judge_pairs_exits_zero_and_counts_judge_calls_that_failed(
 def test_judge_pairs_on_a_run_without_pairs_jsonl_is_a_readable_error(
     runner, judging_run, judge_llm
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     (run_dir / "pairs.jsonl").unlink()
 
-    result = runner.invoke(app, _judge_args(run_dir))
+    result = runner.invoke(app, _judge_args(run_dir, items_path))
 
     # AC-011: names the file and problem, non-zero exit, no traceback.
     assert result.exit_code == 1
@@ -612,19 +685,18 @@ def test_judge_pairs_on_a_run_without_pairs_jsonl_is_a_readable_error(
 def test_judge_pairs_stops_before_any_judge_call_when_the_items_file_changed(
     runner, judging_run, judge_llm
 ) -> None:
-    run_dir = judging_run()
-    items = Path(
-        json.loads((run_dir / "config.json").read_text(encoding="utf-8"))[
-            "resolved_config"
-        ]["items_path"]
+    run_dir, items_path = judging_run()
+    # A valid items file whose passage was edited after the experiment was created.
+    edited = items_path.read_text(encoding="utf-8").replace(
+        "Pili aliona", "Pili aliuza"
     )
-    # A valid items file whose passage was edited after the run.
-    edited = items.read_text(encoding="utf-8").replace("Pili aliona", "Pili aliuza")
-    items.write_text(edited, encoding="utf-8")
+    items_path.write_text(edited, encoding="utf-8")
 
-    result = runner.invoke(app, _judge_args(run_dir))
+    result = runner.invoke(app, _judge_args(run_dir, items_path))
 
     # AC-008: stops and says why, before model setup, a judge call or any write.
+    # Unlike extract-pairs's own re-rendered-hash check, a mismatch stays fatal for
+    # the judge (user decision).
     assert result.exit_code == 1
     assert "has changed since the run" in result.output
     assert judge_llm["setups"] == []
@@ -685,7 +757,7 @@ def test_build_judge_llm_sets_up_fdllm_and_forwards_judge_calls(
 def test_judge_pairs_with_an_unregistered_judge_model_exits_one_and_writes_nothing(
     runner, judging_run, models_file, tmp_path
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     env = tmp_path / "empty.env"
     env.write_text("", encoding="utf-8")
 
@@ -693,6 +765,7 @@ def test_judge_pairs_with_an_unregistered_judge_model_exits_one_and_writes_nothi
         app,
         _judge_args(
             run_dir,
+            items_path,
             "--skip-models-download",
             "--custom-models-path",
             str(models_file),

@@ -1,4 +1,4 @@
-"""Run-level extraction: turn a run's raw responses into pairs and a status report."""
+"""Turn a fab-bench experiment's raw responses into pairs and a status report."""
 
 import hashlib
 import json
@@ -9,9 +9,11 @@ from typing import Any
 from reading_comprehension_question_generation.items import load_items
 from reading_comprehension_question_generation.parsing import parse_qa_pairs
 from reading_comprehension_question_generation.prompts import (
+    DEFAULT_PROMPT_NAME,
     PAIR_RANGES,
     UnsupportedGradeError,
     pair_range,
+    prompt_for_item,
 )
 
 PAIRS_FILENAME = "pairs.jsonl"
@@ -26,7 +28,7 @@ NO_PAIR_RANGE = "no_pair_range"
 
 
 class ExtractionError(ValueError):
-    """Raised when a run cannot be read; the message names the problem."""
+    """Raised when an experiment cannot be read; the message names the problem."""
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -57,59 +59,98 @@ def _row_order(row: dict[str, Any]) -> tuple[str, str]:
     return str(row["model"]), str(row["benchmark_item_id"])
 
 
-def _recorded_config(run_dir: Path) -> dict[str, Any]:
-    """Return the run's ``resolved_config`` from ``config.json``, or an empty dict."""
-    config_path = run_dir / "config.json"
-    if not config_path.exists():
-        return {}
-    return json.loads(config_path.read_text(encoding="utf-8")).get(
-        "resolved_config", {}
-    )
+def _experiment_record(experiment_dir: Path) -> dict[str, Any]:
+    """Return the fab-bench experiment's own ``experiment.json`` record.
 
-
-def _items_path(resolved: dict[str, Any], items_path: Path | None) -> Path | None:
-    """The items file to read: the explicit path, else the one the run recorded."""
-    if items_path is not None:
-        return items_path
-    return Path(resolved["items_path"]) if resolved.get("items_path") else None
-
-
-def _items_hash_check(resolved: dict[str, Any], path: Path | None) -> dict[str, Any]:
-    """Compare the items file's SHA-256 with the one the run recorded.
-
-    ``match`` is None when the check cannot be made (no recorded hash, or the items
-    file is not a readable local file). It is a report only and never fails the run.
+    This replaces the old ``config.json``-based lookup: ``fab-bench`` writes its own
+    ``experiment.json``, which gives ``inputs_sha256`` directly (there is no
+    ``items_path``/``items_sha256`` recorded anywhere by ``fab-bench``, since it has no
+    notion of a benchmark's items file).
     """
-    recorded = resolved.get("items_sha256")
-    current = None
-    if path is not None and path.is_file():
-        current = hashlib.sha256(path.read_bytes()).hexdigest()
+    record_path = experiment_dir / "experiment.json"
+    if not record_path.is_file():
+        raise ExtractionError(f"No experiment.json found in {experiment_dir}")
+    try:
+        return json.loads(record_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ExtractionError(f"Invalid JSON in {record_path}: {exc}") from exc
+
+
+def _rendered_inputs_sha256(
+    items: list[dict[str, Any]], prompt_name: str
+) -> str | None:
+    """The SHA-256 ``fab-bench`` would record for ``items``, rendered now.
+
+    Matches ``fab_benchmark_runner``'s own stored form (canonical JSON per row,
+    joined with newlines, then SHA-256'd) without importing that package, per the
+    design's boundary: each row is rendered the same way
+    ``scripts/build_generation_inputs.py`` renders it, as
+    ``{benchmark_item_id, prompt, system_prompt: None}`` (rcqg sends no images), with
+    sorted keys and unescaped Unicode. Returns ``None``, not an error, when an item's
+    grade can no longer be rendered (for example after a grade was edited out of
+    range): the mismatch itself is the signal, and this check only ever warns.
+    """
+    rows = []
+    for item in items:
+        try:
+            prompt = prompt_for_item(prompt_name, item, item["language"])
+        except UnsupportedGradeError:
+            return None
+        rows.append(
+            {
+                "benchmark_item_id": item["benchmark_item_id"],
+                "prompt": prompt,
+                "system_prompt": None,
+            }
+        )
+    text = "".join(
+        json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows
+    )
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _items_hash_check(
+    recorded_inputs_sha256: str | None, items: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Compare the items file's re-rendered inputs hash with the experiment's own.
+
+    ``match`` is None when the check cannot be made (the experiment recorded no hash,
+    or the current items no longer all render). It is a report only and never fails
+    extraction.
+    """
+    current = _rendered_inputs_sha256(items, DEFAULT_PROMPT_NAME)
     return {
-        "items_path": str(path) if path else None,
-        "recorded_sha256": recorded,
-        "current_sha256": current,
-        "match": (recorded == current) if recorded and current else None,
+        "recorded_inputs_sha256": recorded_inputs_sha256,
+        "current_inputs_sha256": current,
+        "match": (
+            (recorded_inputs_sha256 == current)
+            if recorded_inputs_sha256 and current
+            else None
+        ),
     }
 
 
-def _grades_by_item(path: Path | None) -> dict[str, int]:
-    """Map ``benchmark_item_id`` to grade from the items file.
+def _grades_by_item(
+    items_path: Path | None,
+) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    """Load the items file, returning the ``benchmark_item_id``-to-grade map and the
+    items themselves (the items are also needed for the re-rendered-hash check).
 
     Response rows do not hold the grade, so each response's pair range comes from its
     item. There is no honest range without the file, so a missing or unreadable file
-    is an error, not a default.
+    is an error, not a default. ``fab-bench`` records no items path, so the caller
+    must always supply one.
     """
-    if path is None or not path.is_file():
+    if items_path is None or not items_path.is_file():
         raise ExtractionError(
-            "Cannot find the items file the run used (needed for each text's grade): "
-            f"{path or 'no items_path recorded in config.json'}. "
-            "Pass it with --items-path."
+            "Cannot find the items file (needed for each text's grade and the "
+            f"staleness check): {items_path or 'no --items-path given'}."
         )
     try:
-        items, _ = load_items(path)
+        items, _ = load_items(items_path)
     except ValueError as exc:
-        raise ExtractionError(f"Could not read items file {path}: {exc}") from exc
-    return {item["benchmark_item_id"]: item["grade"] for item in items}
+        raise ExtractionError(f"Could not read items file {items_path}: {exc}") from exc
+    return {item["benchmark_item_id"]: item["grade"] for item in items}, items
 
 
 def _range_or_detail(
@@ -124,28 +165,30 @@ def _range_or_detail(
         return None, f"item '{item_id}' has grade {grades[item_id]} with no pair range"
 
 
-def extract_run(run_dir: Path, items_path: Path | None = None) -> dict[str, Any]:
-    """Extract pairs from every response in ``run_dir`` and write the three outputs.
+def extract_run(experiment_dir: Path, items_path: Path | None = None) -> dict[str, Any]:
+    """Extract pairs from every response in a fab-bench ``experiment_dir`` and write
+    the three outputs.
 
-    Reads ``run_dir/responses/*.jsonl`` and writes ``pairs.jsonl``,
-    ``response_status.jsonl`` and ``extraction_summary.json`` into ``run_dir``,
-    overwriting earlier copies. Parse problems are recorded, not raised. Each response
-    is checked against the pair range for its item's grade, read from the items file
-    (``items_path``, else the path recorded in the run's ``config.json``). A missing or
-    unreadable items file raises ``ExtractionError`` before anything is written, because
-    no response has a range without it. A response whose item is not in the file, or
-    whose item has a grade outside 1 to 4, is instead a per-response ``no_pair_range``
-    outcome (like a failed call): it is not parsed, its range is null, and
-    ``status_detail`` says why. Other responses in the run are extracted as usual.
-    Returns the summary.
+    Reads ``experiment_dir/responses/*.jsonl`` and writes ``pairs.jsonl``,
+    ``response_status.jsonl`` and ``extraction_summary.json`` into
+    ``experiment_dir``, overwriting earlier copies. Parse problems are recorded, not
+    raised. Each response is checked against the pair range for its item's grade,
+    read from ``items_path`` (required: ``fab-bench`` records no items path of its
+    own). A missing or unreadable items file raises ``ExtractionError`` before
+    anything is written, because no response has a range without it. A response whose
+    item is not in the file, or whose item has a grade outside 1 to 4, is instead a
+    per-response ``no_pair_range`` outcome (like a failed call): it is not parsed, its
+    range is null, and ``status_detail`` says why. Other responses in the experiment
+    are extracted as usual. Returns the summary.
     """
-    response_files = sorted((run_dir / "responses").glob("*.jsonl"))
+    response_files = sorted((experiment_dir / "responses").glob("*.jsonl"))
     if not response_files:
-        raise ExtractionError(f"No response files found in {run_dir / 'responses'}")
+        raise ExtractionError(
+            f"No response files found in {experiment_dir / 'responses'}"
+        )
 
-    resolved = _recorded_config(run_dir)
-    items_file = _items_path(resolved, items_path)
-    grades = _grades_by_item(items_file)
+    record = _experiment_record(experiment_dir)
+    grades, items = _grades_by_item(items_path)
 
     rows = [row for f in response_files for row in _read_jsonl(f)]
 
@@ -167,7 +210,7 @@ def extract_run(run_dir: Path, items_path: Path | None = None) -> dict[str, Any]
             pairs, status = parse_qa_pairs(row.get("output"), min_pairs, max_pairs)
             status_detail = None
         base = {
-            "run_id": row.get("run_id"),
+            "experiment_id": row.get("experiment_id"),
             "model": row.get("model"),
             "benchmark_item_id": item_id,
             "text_id": item_id,  # the item id is the text_id (join key to texts)
@@ -210,18 +253,18 @@ def extract_run(run_dir: Path, items_path: Path | None = None) -> dict[str, Any]
             "status_counts": dict(Counter(r["parse_status"] for r in model_rows)),
         }
     summary = {
-        "run_id": status_rows[0]["run_id"] if status_rows else None,
+        "experiment_id": record.get("experiment_id"),
         "pair_ranges": {
             str(grade): {"min_pairs": lo, "max_pairs": hi}
             for grade, (lo, hi) in PAIR_RANGES.items()
         },
-        "items_file": _items_hash_check(resolved, items_file),
+        "items_file": _items_hash_check(record.get("inputs_sha256"), items),
         "models": models,
     }
 
-    _write_jsonl(pair_rows, run_dir / PAIRS_FILENAME)
-    _write_jsonl(status_rows, run_dir / RESPONSE_STATUS_FILENAME)
-    (run_dir / SUMMARY_FILENAME).write_text(
+    _write_jsonl(pair_rows, experiment_dir / PAIRS_FILENAME)
+    _write_jsonl(status_rows, experiment_dir / RESPONSE_STATUS_FILENAME)
+    (experiment_dir / SUMMARY_FILENAME).write_text(
         json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     return summary

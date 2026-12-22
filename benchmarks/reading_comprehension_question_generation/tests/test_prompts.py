@@ -1,11 +1,13 @@
 import inspect
 
 import pytest
+from phonics_benchmark.config import ConfigError
 from reading_comprehension_question_generation.prompts import (
     DEFAULT_PROMPT_NAME,
     UnsupportedGradeError,
     build_generation_prompt,
     prompt_for_item,
+    skill_mix,
 )
 
 
@@ -107,3 +109,26 @@ def test_a_grade_with_no_pair_range_is_an_error_naming_the_grade() -> None:
     # Only grades 1 to 4 have a range; nothing is rendered with a guessed one.
     with pytest.raises(UnsupportedGradeError, match="grade 5"):
         build_generation_prompt(DEFAULT_PROMPT_NAME, "Passage.", "English", 5)
+
+
+def test_skill_mix_with_no_entry_is_an_error_naming_the_grade() -> None:
+    with pytest.raises(UnsupportedGradeError, match="grade 5"):
+        skill_mix(5)
+
+
+def test_an_unknown_prompt_name_is_an_error() -> None:
+    with pytest.raises(ConfigError, match="Unknown prompt 'bogus'"):
+        build_generation_prompt("bogus", "Passage.", "English", 3)
+
+
+def test_a_template_needing_an_unsupplied_field_is_an_error(monkeypatch) -> None:
+    import reading_comprehension_question_generation.prompts as prompts_module
+
+    monkeypatch.setattr(
+        prompts_module,
+        "_load_prompts",
+        lambda: {DEFAULT_PROMPT_NAME: "{bogus_field}"},
+    )
+
+    with pytest.raises(ConfigError, match="needs field 'bogus_field'"):
+        build_generation_prompt(DEFAULT_PROMPT_NAME, "Passage.", "English", 3)

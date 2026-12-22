@@ -65,9 +65,11 @@ def _applicable(rubric) -> list[str]:
     ]
 
 
-def _judge_and_write(run_dir: Path, llm, *, judge_model: str = JUDGE, workers=2):
+def _judge_and_write(
+    run_dir: Path, items_path: Path, llm, *, judge_model: str = JUDGE, workers=2
+):
     """One judging run as the command does it: load, judge, write."""
-    inputs = load_judging_inputs(run_dir)
+    inputs = load_judging_inputs(run_dir, items_path)
     result = judge_run(
         run_dir, inputs, judge_model=judge_model, llm=llm, workers=workers
     )
@@ -121,9 +123,9 @@ def test_read_jsonl_names_the_file_and_line_of_an_unusable_line(
 def test_inputs_load_the_run_the_items_passages_and_both_committed_rubrics(
     judging_run,
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
 
-    inputs = load_judging_inputs(run_dir)
+    inputs = load_judging_inputs(run_dir, items_path)
 
     pair_rubric_path = judging_inputs.PAIR_RUBRIC_PATH
     set_rubric_path = judging_inputs.SET_RUBRIC_PATH
@@ -153,13 +155,16 @@ def test_inputs_load_the_run_the_items_passages_and_both_committed_rubrics(
     )
     assert inputs.items_check["match"] is True
     assert inputs.items_check["passages_verified"] is True
-    assert inputs.items_check["recorded_sha256"] == inputs.items_check["current_sha256"]
+    assert (
+        inputs.items_check["recorded_inputs_sha256"]
+        == inputs.items_check["current_inputs_sha256"]
+    )
 
 
 def test_a_status_row_missing_a_field_names_the_file_line_and_field(
     judging_run,
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     path = run_dir / "response_status.jsonl"
     lines = path.read_text(encoding="utf-8").splitlines()
     row = json.loads(lines[1])
@@ -169,7 +174,7 @@ def test_a_status_row_missing_a_field_names_the_file_line_and_field(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     with pytest.raises(JudgingError) as excinfo:
-        load_judging_inputs(run_dir)
+        load_judging_inputs(run_dir, items_path)
 
     assert str(excinfo.value) == (
         f"{path}:2: missing field(s) min_pairs, extracted_pairs"
@@ -181,14 +186,14 @@ def test_a_response_on_two_status_rows_is_an_error_naming_both_lines(
 ) -> None:
     # The fixture already has en-1 under two models and loads cleanly, so only a
     # repeated (model, benchmark_item_id) is rejected.
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     path = run_dir / "response_status.jsonl"
     lines = path.read_text(encoding="utf-8").splitlines()
     path.write_text("\n".join([*lines, lines[0]]) + "\n", encoding="utf-8")
     first = json.loads(lines[0])
 
     with pytest.raises(JudgingError) as excinfo:
-        load_judging_inputs(run_dir)
+        load_judging_inputs(run_dir, items_path)
 
     # The item score needs exactly one response per model and benchmark item.
     message = str(excinfo.value)
@@ -205,7 +210,7 @@ def test_rubric_path_overrides_are_used_in_place_of_the_committed_files(
     uses the given files and records their provenance; the committed files are not
     loaded even when both overrides are present.
     """
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     custom_dir = tmp_path / "custom_rubrics"
     custom_dir.mkdir()
     pair_copy = custom_dir / "my_pair_rubric.yaml"
@@ -214,7 +219,10 @@ def test_rubric_path_overrides_are_used_in_place_of_the_committed_files(
     set_copy.write_bytes(judging_inputs.SET_RUBRIC_PATH.read_bytes())
 
     inputs = load_judging_inputs(
-        run_dir, pair_rubric_path=pair_copy, set_rubric_path=set_copy
+        run_dir,
+        items_path,
+        pair_rubric_path=pair_copy,
+        set_rubric_path=set_copy,
     )
 
     assert inputs.rubrics == {
@@ -234,7 +242,7 @@ def test_rubric_path_overrides_are_used_in_place_of_the_committed_files(
 def test_extracted_pairs_disagreeing_with_pairs_jsonl_is_an_error(
     judging_run,
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     status_path = run_dir / "response_status.jsonl"
     lines = status_path.read_text(encoding="utf-8").splitlines()
     row = json.loads(lines[0])
@@ -245,7 +253,7 @@ def test_extracted_pairs_disagreeing_with_pairs_jsonl_is_an_error(
     status_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     with pytest.raises(JudgingError) as excinfo:
-        load_judging_inputs(run_dir)
+        load_judging_inputs(run_dir, items_path)
 
     message = str(excinfo.value)
     assert repr(key[0]) in message and repr(key[1]) in message
@@ -253,29 +261,29 @@ def test_extracted_pairs_disagreeing_with_pairs_jsonl_is_an_error(
     assert "pairs.jsonl" in message
 
 
-def test_pairs_jsonl_and_status_disagreeing_on_run_id_is_an_error(
+def test_pairs_jsonl_and_status_disagreeing_on_experiment_id_is_an_error(
     judging_run,
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     status_path = run_dir / "response_status.jsonl"
     lines = status_path.read_text(encoding="utf-8").splitlines()
     row = json.loads(lines[0])
-    row["run_id"] = row["run_id"] + "-other"
+    row["experiment_id"] = row["experiment_id"] + "-other"
     lines[0] = json.dumps(row)
     status_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     with pytest.raises(JudgingError) as excinfo:
-        load_judging_inputs(run_dir)
+        load_judging_inputs(run_dir, items_path)
 
     message = str(excinfo.value)
-    assert "run_id" in message
-    assert repr(row["run_id"]) in message
+    assert "experiment_id" in message
+    assert repr(row["experiment_id"]) in message
 
 
 def test_pairs_of_one_response_disagreeing_on_text_id_is_an_error(
     judging_run,
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     pairs_path = run_dir / "pairs.jsonl"
     lines = pairs_path.read_text(encoding="utf-8").splitlines()
     # Rewrite the first m-a/en-1 pair's text_id so the response disagrees internally.
@@ -288,7 +296,7 @@ def test_pairs_of_one_response_disagreeing_on_text_id_is_an_error(
     pairs_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     with pytest.raises(JudgingError) as excinfo:
-        load_judging_inputs(run_dir)
+        load_judging_inputs(run_dir, items_path)
 
     message = str(excinfo.value)
     assert "'m-a'" in message and "'en-1'" in message
@@ -296,7 +304,7 @@ def test_pairs_of_one_response_disagreeing_on_text_id_is_an_error(
 
 
 def test_pair_rows_without_a_status_row_are_an_error(judging_run) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     status_path = run_dir / "response_status.jsonl"
     pairs_path = run_dir / "pairs.jsonl"
     # Drop every status row for m-a/en-1 but leave its pair rows in pairs.jsonl.
@@ -311,7 +319,7 @@ def test_pair_rows_without_a_status_row_are_an_error(judging_run) -> None:
     status_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
 
     with pytest.raises(JudgingError) as excinfo:
-        load_judging_inputs(run_dir)
+        load_judging_inputs(run_dir, items_path)
 
     message = str(excinfo.value)
     assert str(pairs_path) in message
@@ -325,7 +333,8 @@ def test_pair_rows_without_a_status_row_are_an_error(judging_run) -> None:
 def test_every_pair_gets_one_pair_plan_with_its_passage_question_and_answer(
     judging_run,
 ) -> None:
-    inputs = load_judging_inputs(judging_run())
+    run_dir, items_path = judging_run()
+    inputs = load_judging_inputs(run_dir, items_path)
 
     jobs, _ = build_judge_jobs(inputs)
 
@@ -356,12 +365,12 @@ def test_every_pair_gets_one_pair_plan_with_its_passage_question_and_answer(
 def test_each_response_gets_one_set_plan_listing_its_pairs_by_pair_index(
     judging_run,
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     # Shuffle pairs.jsonl so the plan's ordering, not the file's, is tested.
     path = run_dir / "pairs.jsonl"
     lines = path.read_text(encoding="utf-8").splitlines()
     path.write_text("\n".join(reversed(lines)) + "\n", encoding="utf-8")
-    inputs = load_judging_inputs(run_dir)
+    inputs = load_judging_inputs(run_dir, items_path)
 
     jobs, _ = build_judge_jobs(inputs)
 
@@ -417,13 +426,13 @@ def test_pairs_whose_passage_is_missing_are_set_aside_not_planned(
         {"m-a": [{"benchmark_item_id": "dropped-1", "output": output}]},
         items_path=items_path,
     )
-    extract_run(run_dir)  # dropped-1 is still in the items file here.
+    extract_run(run_dir, items_path)  # dropped-1 is still in the items file here.
 
     # Curate dropped-1 out of the benchmark; no hash was recorded, so judging
     # cannot detect this.
     items_path.write_text(json.dumps(items[1]) + "\n", encoding="utf-8")
 
-    inputs = load_judging_inputs(run_dir)
+    inputs = load_judging_inputs(run_dir, items_path)
     jobs, passage_missing = build_judge_jobs(inputs)
 
     assert not [j for j in jobs if j.benchmark_item_id == "dropped-1"]
@@ -433,7 +442,7 @@ def test_pairs_whose_passage_is_missing_are_set_aside_not_planned(
 
 
 def test_a_repeated_pair_index_within_a_response_is_an_error(judging_run) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     pairs_path = run_dir / "pairs.jsonl"
     first = pairs_path.read_text(encoding="utf-8").splitlines()[0]
     first_row = json.loads(first)
@@ -454,7 +463,7 @@ def test_a_repeated_pair_index_within_a_response_is_an_error(judging_run) -> Non
             status_lines[i] = json.dumps(row)
             break
     status_path.write_text("\n".join(status_lines) + "\n", encoding="utf-8")
-    inputs = load_judging_inputs(run_dir)
+    inputs = load_judging_inputs(run_dir, items_path)
 
     with pytest.raises(JudgingError, match=r"'m-a', item 'en-1' repeats a pair_index"):
         build_judge_jobs(inputs)
@@ -466,9 +475,9 @@ def test_a_repeated_pair_index_within_a_response_is_an_error(judging_run) -> Non
 def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
     judging_run, fake_judge
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     judge = fake_judge(verdicts={"set_no_repetition": "Yes"})
-    inputs = load_judging_inputs(run_dir)
+    inputs = load_judging_inputs(run_dir, items_path)
     jobs, _ = build_judge_jobs(inputs)
     planned = sum(len(job.plan.calls) for job in jobs)
 
@@ -490,12 +499,12 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
     assert len(result.pair_rows) == 5 and len(result.set_rows) == 2
     for row in result.pair_rows:
         assert list(row) == [
-            "run_id", "model", "benchmark_item_id", "text_id", "pair_index",
+            "experiment_id", "model", "benchmark_item_id", "text_id", "pair_index",
             "question", "answers", "parse_status", "judge_model", "tags",
             "section_weights", "sections", "failed_sections", "token_usage",
             "call_shas", "final_score", "section_scores",
         ]  # fmt: skip
-        assert row["run_id"] == "jrun" and row["judge_model"] == JUDGE
+        assert row["experiment_id"] == "jrun" and row["judge_model"] == JUDGE
         criteria = {
             r["criterion_id"]: r for rows in row["sections"].values() for r in rows
         }
@@ -520,7 +529,7 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
         strict=True,
     ):
         assert list(row)[:8] == [
-            "run_id", "model", "benchmark_item_id", "text_id", "parse_status",
+            "experiment_id", "model", "benchmark_item_id", "text_id", "parse_status",
             "judged_pairs", "pair_indexes", "judge_model",
         ]  # fmt: skip
         # AC-004 / AC-005: set criteria, status and number of pairs judged.
@@ -535,12 +544,12 @@ def test_a_first_run_judges_every_call_and_rows_hold_every_criterion_and_score(
 def test_a_rerun_with_the_same_judge_makes_no_calls_and_identical_files(
     judging_run, fake_judge
 ) -> None:
-    run_dir = judging_run()
-    _judge_and_write(run_dir, fake_judge())
+    run_dir, items_path = judging_run()
+    _judge_and_write(run_dir, items_path, fake_judge())
     first = _output_bytes(run_dir)
     judge = fake_judge()
 
-    _, result, _ = _judge_and_write(run_dir, judge, workers=1)
+    _, result, _ = _judge_and_write(run_dir, items_path, judge, workers=1)
 
     assert judge.calls == []
     assert result.calls_made == 0
@@ -554,8 +563,8 @@ def test_a_rerun_with_the_same_judge_makes_no_calls_and_identical_files(
 def test_an_interrupted_run_resumes_without_repeating_completed_calls(
     judging_run, fake_judge
 ) -> None:
-    run_dir = judging_run()
-    inputs = load_judging_inputs(run_dir)
+    run_dir, items_path = judging_run()
+    inputs = load_judging_inputs(run_dir, items_path)
     jobs, _ = build_judge_jobs(inputs)
     planned = sum(len(job.plan.calls) for job in jobs)
     store_path = run_dir / JUDGMENTS_DIRNAME / judge_model_key(JUDGE) / STORE_FILENAME
@@ -589,9 +598,9 @@ def test_an_interrupted_run_resumes_without_repeating_completed_calls(
 def test_editing_one_criterion_question_rejudges_only_that_criterion(
     judging_run, fake_judge, use_rubrics
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     use_rubrics()
-    _judge_and_write(run_dir, fake_judge())
+    _judge_and_write(run_dir, items_path, fake_judge())
     store_path = run_dir / JUDGMENTS_DIRNAME / judge_model_key(JUDGE) / STORE_FILENAME
     before = {
         (e["kind"], e["benchmark_item_id"], e["pair_index"], e["call_key"]): e[
@@ -601,7 +610,8 @@ def test_editing_one_criterion_question_rejudges_only_that_criterion(
     }
 
     # The last criterion the judge is asked about, whatever its name.
-    edited_id = _applicable(load_judging_inputs(run_dir).pair_rubric)[-1]
+    pair_rubric = load_judging_inputs(run_dir, items_path).pair_rubric
+    edited_id = _applicable(pair_rubric)[-1]
 
     def reword(sections):
         (criterion,) = [
@@ -614,7 +624,7 @@ def test_editing_one_criterion_question_rejudges_only_that_criterion(
 
     use_rubrics(pair=reword)
     judge = fake_judge()
-    _, result, _ = _judge_and_write(run_dir, judge)
+    _, result, _ = _judge_and_write(run_dir, items_path, judge)
 
     # AC-025: one call for the edited criterion in each of the 5 pair plans.
     assert judge.criteria_called() == [edited_id] * 5
@@ -634,9 +644,11 @@ def test_editing_one_criterion_question_rejudges_only_that_criterion(
 def test_a_failed_call_leaves_na_rows_is_not_saved_and_is_retried_next_run(
     judging_run, fake_judge, no_retry_sleep
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     failing = "set_order"
-    inputs, result, summary = _judge_and_write(run_dir, fake_judge(fail={failing}))
+    inputs, result, summary = _judge_and_write(
+        run_dir, items_path, fake_judge(fail={failing})
+    )
     (set_section,) = inputs.set_rubric
 
     # AC-010: the run finishes; each set judgment records the failed section.
@@ -659,7 +671,7 @@ def test_a_failed_call_leaves_na_rows_is_not_saved_and_is_retried_next_run(
     assert counts["benchmark_items_unscored_by_reason"] == {"failed": 2}
 
     judge = fake_judge()
-    _, retried, summary = _judge_and_write(run_dir, judge)
+    _, retried, summary = _judge_and_write(run_dir, items_path, judge)
 
     assert judge.criteria_called() == [failing, failing]
     assert all(row["failed_sections"] == [] for row in retried.set_rows)
@@ -704,17 +716,17 @@ def test_the_store_ignores_unreadable_lines_and_other_judge_models(
 def test_without_a_recorded_items_hash_the_summary_says_passages_not_verified(
     judging_run, fake_judge
 ) -> None:
-    run_dir = judging_run(record_hash=False)
+    run_dir, items_path = judging_run(record_hash=False)
 
-    _, result, summary = _judge_and_write(run_dir, fake_judge())
+    _, result, summary = _judge_and_write(run_dir, items_path, fake_judge())
 
     # AC-008: judging goes ahead, and the summary says the check was not made.
     assert len(result.pair_rows) == 5
     items_file = summary["items_file"]
-    assert items_file["recorded_sha256"] is None
+    assert items_file["recorded_inputs_sha256"] is None
     assert items_file["match"] is None
     assert items_file["passages_verified"] is False
-    assert items_file["current_sha256"]
+    assert items_file["current_inputs_sha256"]
     written = json.loads(
         (result.out_dir / JUDGE_SUMMARY_FILENAME).read_text(encoding="utf-8")
     )
@@ -724,7 +736,7 @@ def test_without_a_recorded_items_hash_the_summary_says_passages_not_verified(
 def test_a_weight_only_rubric_edit_makes_no_calls_and_rescores(
     judging_run, fake_judge, use_rubrics
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
 
     def add_probe(sections):
         # An ungated positive criterion the stand-in judge answers "No", so its
@@ -739,7 +751,7 @@ def test_a_weight_only_rubric_edit_makes_no_calls_and_rescores(
         )
 
     use_rubrics(pair=add_probe)
-    _, first, first_summary = _judge_and_write(run_dir, fake_judge())
+    _, first, first_summary = _judge_and_write(run_dir, items_path, fake_judge())
 
     def reweight(sections):
         add_probe(sections)
@@ -747,7 +759,7 @@ def test_a_weight_only_rubric_edit_makes_no_calls_and_rescores(
 
     use_rubrics(pair=reweight)
     judge = fake_judge()
-    _, second, second_summary = _judge_and_write(run_dir, judge)
+    _, second, second_summary = _judge_and_write(run_dir, items_path, judge)
 
     # AC-025: scoring-only edits cost no judge call but change the written scores.
     assert judge.calls == []
@@ -772,13 +784,13 @@ def test_a_different_judge_model_rejudges_every_call_in_its_own_folder(
 ) -> None:
     from phonics_benchmark.runner import _model_filename_key
 
-    run_dir = judging_run()
-    _, first, _ = _judge_and_write(run_dir, fake_judge())
+    run_dir, items_path = judging_run()
+    _, first, _ = _judge_and_write(run_dir, items_path, fake_judge())
     first_files = _output_bytes(run_dir)
     other = "provider/Judge Two"
     judge = fake_judge()
 
-    _, second, summary = _judge_and_write(run_dir, judge, judge_model=other)
+    _, second, summary = _judge_and_write(run_dir, items_path, judge, judge_model=other)
 
     # AC-025: nothing is reused across judge models; each gets its own folder.
     planned = sum(len(row["call_shas"]) for row in first.pair_rows + first.set_rows)
@@ -795,7 +807,7 @@ def test_a_different_judge_model_rejudges_every_call_in_its_own_folder(
 def test_criteria_and_sections_added_or_removed_in_a_rubric_change_the_rows(
     judging_run, fake_judge, use_rubrics
 ) -> None:
-    run_dir = judging_run()
+    run_dir, items_path = judging_run()
     removed = {}
 
     def edit_pair(sections):
@@ -825,7 +837,7 @@ def test_criteria_and_sections_added_or_removed_in_a_rubric_change_the_rows(
     use_rubrics(pair=edit_pair, set=add_set_section)
     judge = fake_judge(verdicts={"pair_new_check": "Yes", "set_extra": "Yes"})
 
-    inputs, result, _ = _judge_and_write(run_dir, judge)
+    inputs, result, _ = _judge_and_write(run_dir, items_path, judge)
 
     # AC-018: the edited rubric files alone change the judgments and scores.
     for row in result.pair_rows:
@@ -848,7 +860,7 @@ def test_criteria_and_sections_added_or_removed_in_a_rubric_change_the_rows(
 
 def _status(item: str, min_pairs: int, extracted: int) -> dict:
     return {
-        "run_id": "r",
+        "experiment_id": "r",
         "model": "m",
         "benchmark_item_id": item,
         "parse_status": "ok" if extracted >= min_pairs else "count_mismatch",

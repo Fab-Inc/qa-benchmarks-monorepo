@@ -4,7 +4,6 @@ Workbooks, text files, and run folders are generated into ``tmp_path``. Nothing 
 reads the user's local data, calls a provider, or touches the network.
 """
 
-import hashlib
 import importlib.util
 import json
 import threading
@@ -18,8 +17,13 @@ import rubric_judge.engine
 import yaml
 from openpyxl import Workbook
 from pydantic import BaseModel
+from reading_comprehension_question_generation.items import load_items
 from reading_comprehension_question_generation.judging import inputs as judging_inputs
-from reading_comprehension_question_generation.pairs import extract_run
+from reading_comprehension_question_generation.pairs import (
+    _rendered_inputs_sha256,
+    extract_run,
+)
+from reading_comprehension_question_generation.prompts import DEFAULT_PROMPT_NAME
 
 BENCHMARK_ROOT = Path(__file__).parents[1]
 SCRIPTS_DIR = BENCHMARK_ROOT / "scripts"
@@ -76,6 +80,12 @@ def ingest_script() -> ModuleType:
 def build_script() -> ModuleType:
     """The ``scripts/build_benchmark_items.py`` module."""
     return _load_script("build_benchmark_items.py")
+
+
+@pytest.fixture(scope="session")
+def build_inputs_script() -> ModuleType:
+    """The ``scripts/build_generation_inputs.py`` module."""
+    return _load_script("build_generation_inputs.py")
 
 
 @pytest.fixture()
@@ -158,33 +168,37 @@ def write_workbook() -> Callable[..., Path]:
 
 @pytest.fixture()
 def write_run_dir() -> Callable[..., Path]:
-    """Return a writer for a run folder holding raw response rows per model.
+    """Return a writer for a fab-bench experiment folder holding raw response rows.
 
-    The rows have the fields extraction reads (``run_id``, ``model``,
+    The rows have the fields extraction reads (``experiment_id``, ``model``,
     ``benchmark_item_id``, ``call_status``, ``output``). Extraction reads each item's
-    grade from the items file, so ``config.json`` always records one: the caller's
-    ``items_path`` and ``items_sha256`` when given, otherwise an items file written
-    into the run folder from ``grades`` (item id to grade; any id not listed gets
-    ``default_grade``).
+    grade from the items file: the caller's ``items_path`` when given, otherwise an
+    items file written into the folder from ``grades`` (item id to grade; any id not
+    listed gets ``default_grade``). Writes ``experiment.json`` (``fab-bench``'s own
+    experiment record, replacing the old ``config.json``), recording ``inputs_sha256``
+    when given.
     """
 
     def write(
         parent: Path,
         rows_by_model: dict[str, list[dict[str, Any]]],
         *,
-        run_id: str = "run-1",
+        experiment_id: str = "run-1",
         items_path: Path | None = None,
-        items_sha256: str | None = None,
+        inputs_sha256: str | None = None,
         grades: dict[str, int] | None = None,
         default_grade: int = 3,
     ) -> Path:
-        run_dir = parent / run_id
+        run_dir = parent / experiment_id
         (run_dir / "responses").mkdir(parents=True)
+        item_ids = {
+            r["benchmark_item_id"] for rows in rows_by_model.values() for r in rows
+        }
         for model, rows in rows_by_model.items():
             lines = [
                 json.dumps(
                     {
-                        "run_id": run_id,
+                        "experiment_id": experiment_id,
                         "model": model,
                         "call_status": "success",
                         **row,
@@ -196,9 +210,6 @@ def write_run_dir() -> Callable[..., Path]:
                 "\n".join(lines) + "\n", encoding="utf-8"
             )
         if items_path is None:
-            ids = {
-                r["benchmark_item_id"] for rows in rows_by_model.values() for r in rows
-            }
             items_path = run_dir / "items.jsonl"
             items_path.write_text(
                 "".join(
@@ -211,13 +222,23 @@ def write_run_dir() -> Callable[..., Path]:
                         }
                     )
                     + "\n"
-                    for item_id in sorted(ids)
+                    for item_id in sorted(item_ids)
                 ),
                 encoding="utf-8",
             )
-        resolved = {"items_path": str(items_path), "items_sha256": items_sha256}
-        (run_dir / "config.json").write_text(
-            json.dumps({"resolved_config": resolved}), encoding="utf-8"
+        (run_dir / "experiment.json").write_text(
+            json.dumps(
+                {
+                    "benchmark": "reading-comprehension-question-generation",
+                    "experiment_id": experiment_id,
+                    "inputs_sha256": inputs_sha256,
+                    "item_count": len(item_ids),
+                    "image_count": 0,
+                    "max_tokens": None,
+                    "record_format": 1,
+                }
+            ),
+            encoding="utf-8",
         )
         return run_dir
 
@@ -339,27 +360,39 @@ def no_retry_sleep(monkeypatch) -> None:
 
 
 @pytest.fixture()
-def judging_run(tmp_path, write_run_dir) -> Callable[..., Path]:
-    """Return a writer for an extracted run folder ready to judge.
+def judging_run(tmp_path, write_run_dir) -> Callable[..., tuple[Path, Path]]:
+    """Return a writer for an extracted experiment folder ready to judge.
 
-    The run is extracted by the real ``extract_run``, so ``pairs.jsonl`` and
+    Returns ``(run_dir, items_path)``: the items file lives beside the experiment
+    folder, in ``tmp_path`` (matching the real pipeline, where the items file is
+    never inside the experiment folder itself), so callers pass ``items_path``
+    on to ``load_judging_inputs``/``--items-path`` themselves.
+
+    The experiment is extracted by the real ``extract_run``, so ``pairs.jsonl`` and
     ``response_status.jsonl`` have the shapes judging reads. Responses:
 
     - ``m-a``: ``en-1`` ok (3 pairs), ``sw-1`` count_mismatch (pairs 1 and 2).
     - ``m-b``: ``en-1`` parse_failed (0 pairs), ``sw-1`` call_error, ``gone-1`` ok
       but absent from the items file (passage missing, 3 pairs).
 
-    ``config.json`` records the items path and, unless ``record_hash`` is False,
-    its SHA-256. The folder also holds ``log.json``.
+    ``experiment.json`` records, unless ``record_hash`` is False, the real
+    re-rendered-inputs hash of the items file (the same hash ``extract_run``'s own
+    staleness check, and ``_load_passages``'s, compute), so ``items_check["match"]``
+    is ``True`` by default. The folder also holds ``log.json``.
     """
 
-    def write(*, record_hash: bool = True, run_id: str = "jrun") -> Path:
+    def write(
+        *, record_hash: bool = True, experiment_id: str = "jrun"
+    ) -> tuple[Path, Path]:
         items = tmp_path / "items.jsonl"
         items.write_text(
             "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in JUDGING_ITEMS),
             encoding="utf-8",
         )
-        sha = hashlib.sha256(items.read_bytes()).hexdigest() if record_hash else None
+        sha = None
+        if record_hash:
+            loaded_items, _ = load_items(items)
+            sha = _rendered_inputs_sha256(loaded_items, DEFAULT_PROMPT_NAME)
         run_dir = write_run_dir(
             tmp_path / "out",
             {
@@ -373,13 +406,13 @@ def judging_run(tmp_path, write_run_dir) -> Callable[..., Path]:
                     {"benchmark_item_id": "gone-1", "output": _qa_output(1, 2, 3)},
                 ],
             },
-            run_id=run_id,
+            experiment_id=experiment_id,
             items_path=items,
-            items_sha256=sha,
+            inputs_sha256=sha,
         )
-        extract_run(run_dir)
+        extract_run(run_dir, items)
         (run_dir / "log.json").write_text('{"events": []}\n', encoding="utf-8")
-        return run_dir
+        return run_dir, items
 
     return write
 

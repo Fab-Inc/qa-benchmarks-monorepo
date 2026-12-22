@@ -11,7 +11,8 @@ data/
     ├── templates/
     │   └── rcqg_texts_template.xlsx
     ├── texts.jsonl              (not in git)
-    └── benchmark_items.jsonl    (not in git)
+    ├── benchmark_items.jsonl    (not in git)
+    └── inputs.jsonl             (not in git)
 ```
 
 > [!IMPORTANT] ❗ \
@@ -79,5 +80,14 @@ with exactly four keys: `benchmark_item_id` (the `text_id`), `text_content`, `la
 (the language name used in the prompt; `en` becomes `English`, `sw` becomes
 `Kiswahili`), and `grade` (the whole number from the text record). The build accepts
 only grades 1 to 4, the grades that have a pair range, and fails on any other, naming
-the `text_id` and grade. This is the file a run reads. Rebuild it after `texts.jsonl`
-changes.
+the `text_id` and grade. Extraction also reads this file, for each response's grade.
+Rebuild it after `texts.jsonl` changes.
+
+## `inputs.jsonl`
+
+Written by `scripts/build_generation_inputs.py` from `benchmark_items.jsonl`. One
+rendered prompt per item, in the shape `fab-bench create-experiment` expects:
+`benchmark_item_id` and `prompt` only. Rebuild it after `benchmark_items.jsonl` changes
+or the prompt template is edited; `fab-bench create-experiment` stores whatever this
+file holds as an immutable experiment, so a rebuilt-but-not-recreated file leaves the
+existing experiment unchanged (extraction's re-rendered-hash check flags this).
