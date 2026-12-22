@@ -84,7 +84,7 @@ def _identity(job: JudgeJob, judge_model: str) -> dict[str, Any]:
     """The row's identity fields, in the spec's order."""
     first = job.pairs[0]
     base = {
-        "run_id": first["run_id"],
+        "experiment_id": first["experiment_id"],
         "model": job.model,
         "benchmark_item_id": job.benchmark_item_id,
         "text_id": first["text_id"],

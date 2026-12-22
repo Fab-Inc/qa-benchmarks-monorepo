@@ -4,22 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import typer
-from phonics_benchmark.cmd import (
-    EXPECTED_CLI_ERRORS,
-    _echo_run_output,
-    _execute_with_optional_sync,
-    _load_local_run_config,
-    _parse_cli_models,
-    _timestamp_run_id,
-    fetch_results_cmd,
-    upload_results_cmd,
-)
-from phonics_benchmark.config import (
-    DEFAULT_CHUNK_SIZE,
-    DEFAULT_MODEL_WORKERS,
-    apply_execution_overrides,
-    build_run_config,
-)
+from phonics_benchmark.cmd import EXPECTED_CLI_ERRORS
 from phonics_benchmark.llm import call_llm
 from phonics_benchmark.runner import (
     _load_environment,
@@ -28,7 +13,7 @@ from phonics_benchmark.runner import (
     validate_registered_models,
 )
 
-from reading_comprehension_question_generation.items import load_items
+from reading_comprehension_question_generation.fab_bench_subprocess import run_fab_bench
 from reading_comprehension_question_generation.judging import (
     JUDGE_SUMMARY_FILENAME,
     PAIR_JUDGMENTS_FILENAME,
@@ -48,20 +33,10 @@ from reading_comprehension_question_generation.pairs import (
     ExtractionError,
     extract_run,
 )
-from reading_comprehension_question_generation.prompts import (
-    DEFAULT_PROMPT_NAME,
-    prompt_for_item,
-)
 
-# The task name is set by the command, never by the config file (the shared harness
-# rejects a "task" key in a config).
-QUESTION_GENERATION_TASK = "question-generation"
-
-# Where `scripts/build_benchmark_items.py` writes items. This is the benchmark folder's
-# data/ directory; the run's --language is the data folder name (such as 'english'), so
-# the default items file for a run is data/<language>/benchmark_items.jsonl.
-DEFAULT_DATA_ROOT = Path(__file__).resolve().parents[2] / "data"
-ITEMS_FILENAME = "benchmark_items.jsonl"
+# Fixed benchmark name for every fab-bench experiment this package creates, never a
+# run-time option: fab-bench records it on the experiment and every response row.
+BENCHMARK_NAME = "reading-comprehension-question-generation"
 
 app = typer.Typer(
     name="reading-comprehension-question-generation",
@@ -80,196 +55,133 @@ def setup(ctx: typer.Context) -> None:
         raise typer.Exit()
 
 
-def run_generation_cmd(
-    ctx: typer.Context,
-    config: Path | None = typer.Option(
-        None,
-        "--config",
-        "-c",
-        exists=True,
-        dir_okay=False,
-        readable=True,
+def create_experiment_cmd(
+    inputs: str = typer.Option(
+        ...,
+        "--inputs",
         help=(
-            "Path to the JSON run config. Its items_path may be local or a gs:// "
-            "URI. If omitted, use CLI options."
+            "Inputs file written by scripts/build_generation_inputs.py: a local "
+            "path or a gs:// URI."
         ),
     ),
-    run_id: str | None = typer.Option(
-        None,
-        "--run-id",
-        help=(
-            "Run identifier used as the output subdirectory. Defaults to 'default'. "
-            "Alphanumeric and hyphens only."
-        ),
+    dest: str = typer.Option(
+        ..., "--dest", help="Experiment folder: a local path or a gs:// URI."
     ),
-    timestamped_output: bool = typer.Option(
-        False,
-        "--timestamped-output",
-        help="Generate a UTC timestamp run ID for a non-overwriting run.",
-    ),
-    language: str | None = typer.Option(
-        None,
-        "--language",
-        "-l",
-        help=(
-            "Data folder name for the run, for example 'english'. It is recorded in "
-            "each result row and picks the default items file; each prompt's language "
-            "comes from its item."
-        ),
-    ),
-    models: str | None = typer.Option(
-        None,
-        "--models",
-        help="Model list as comma-separated names or a JSON array string.",
-    ),
-    model: list[str] | None = typer.Option(
-        None,
-        "--model",
-        "-m",
-        help="Model name to evaluate. Repeatable compatibility option.",
-    ),
-    output_dir: Path = typer.Option(
-        Path("results"),
-        "--output-dir",
-        help="Directory where run artifacts should be written.",
-    ),
-    items_path: Path | None = typer.Option(
-        None,
-        "--items-path",
-        exists=True,
-        dir_okay=False,
-        readable=True,
-        help=(
-            "JSONL of benchmark items. Defaults to "
-            "data/<language>/benchmark_items.jsonl in the benchmark folder."
-        ),
-    ),
-    custom_models_path: Path | None = typer.Option(
-        None,
-        "--custom-models-path",
-        exists=True,
-        dir_okay=False,
-        readable=True,
-        help="Path to the FDLLM custom models YAML file.",
-    ),
-    skip_models_download: bool = typer.Option(
-        False,
-        "--skip-models-download",
-        help="Do not refresh the shared repo-root custom_models.yaml before the run.",
-    ),
-    env_path: Path | None = typer.Option(
-        None,
-        "--env-path",
-        exists=True,
-        dir_okay=False,
-        readable=True,
-        help="Path to a .env file with provider API keys.",
-    ),
-    prompt_name: str | None = typer.Option(
-        None,
-        "--prompt-name",
-        help="Prompt template to render each item with (a key in prompts.yaml).",
-    ),
-    max_tokens: int | None = typer.Option(
-        None,
+    max_tokens: str = typer.Option(
+        ...,
         "--max-tokens",
-        min=1,
-        help="Maximum response tokens for each model call. Defaults to 10,000.",
+        help="Response token limit for every call, or 'none' for no limit.",
     ),
-    chunk_size: int = typer.Option(
-        DEFAULT_CHUNK_SIZE,
-        "--chunk-size",
-        min=1,
-        help="Number of pending items to evaluate before checkpointing results.",
-    ),
-    model_workers: int | None = typer.Option(
+    experiment_id: str | None = typer.Option(
         None,
-        "--model-workers",
-        min=1,
-        help=(
-            "Maximum number of provider groups to run concurrently. "
-            f"Defaults to the config value, or {DEFAULT_MODEL_WORKERS} without "
-            "a config."
-        ),
+        "--experiment-id",
+        help="The experiment's name. Defaults to a short hash of its contents.",
+    ),
+    copy_images: bool = typer.Option(
+        False,
+        "--copy-images",
+        help="Copy images into the experiment folder instead of referencing them.",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Check everything and show a few inputs, without writing anything.",
+    ),
+) -> None:
+    """Store a built inputs file as a fab-bench experiment any model can run on."""
+    args = [
+        "create-experiment",
+        "--inputs",
+        inputs,
+        "--dest",
+        dest,
+        "--benchmark",
+        BENCHMARK_NAME,
+        "--max-tokens",
+        max_tokens,
+    ]
+    if experiment_id is not None:
+        args += ["--experiment-id", experiment_id]
+    if copy_images:
+        args.append("--copy-images")
+    if dry_run:
+        args.append("--dry-run")
+    exit_code = run_fab_bench(args)
+    if exit_code != 0:
+        raise typer.Exit(exit_code)
+
+
+def run_experiment_cmd(
+    config: str = typer.Option(
+        ..., "--config", "-c", help="Run config: a local JSON file or a gs:// URI."
     ),
     force: bool = typer.Option(
-        False,
-        "--force",
-        "-f",
-        help="Ignore existing results and rerun all model/item pairs.",
+        False, "--force", "-f", help="Ignore existing results and rerun all calls."
     ),
     retry_errors: bool = typer.Option(
         False,
         "--retry-errors",
-        help="Retry only existing result rows with call_status=error.",
+        help="Also rerun the calls that failed, besides those not made yet.",
     ),
-    results_dest: str | None = typer.Option(
-        None,
-        "--results-dest",
-        help="GCS run prefix to mirror, for example gs://bucket/rcqg/runs/id/.",
+    model_workers: int | None = typer.Option(
+        None, "--model-workers", min=1, help="How many models to run at once."
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Report the calls a run would make or reuse, without running them.",
     ),
 ) -> None:
-    """Run the benchmark over the benchmark items with the chosen models."""
+    """Run a config's models over its fab-bench experiment, local or on GCS."""
+    args = ["run", "--config", config]
+    if force:
+        args.append("--force")
+    if retry_errors:
+        args.append("--retry-errors")
+    if model_workers is not None:
+        args += ["--model-workers", str(model_workers)]
+    if dry_run:
+        args.append("--dry-run")
+    exit_code = run_fab_bench(args)
+    if exit_code != 0:
+        raise typer.Exit(exit_code)
 
-    try:
-        if config is not None:
-            run_config = _load_local_run_config(
-                config,
-                task=QUESTION_GENERATION_TASK,
-                default_prompt_name=DEFAULT_PROMPT_NAME,
-            )
-            run_config = apply_execution_overrides(
-                run_config,
-                force=force,
-                retry_errors=retry_errors,
-                model_workers=model_workers,
-                results_dest=results_dest,
-            )
-        else:
-            effective_run_id = (
-                _timestamp_run_id() if timestamped_output and run_id is None else run_id
-            )
-            model_names = _parse_cli_models(models, model)
-            if items_path is None and language:
-                # Resolved here because the shared config requires an items path.
-                items_path = DEFAULT_DATA_ROOT / language / ITEMS_FILENAME
-            run_config = build_run_config(
-                run_id=effective_run_id,
-                language=language,
-                output_dir=output_dir,
-                models=model_names,
-                base_dir=Path.cwd(),
-                task=QUESTION_GENERATION_TASK,
-                items_path=items_path,
-                prompt_name=prompt_name or DEFAULT_PROMPT_NAME,
-                env_path=env_path,
-                custom_models_path=custom_models_path,
-                max_tokens=max_tokens,
-                chunk_size=chunk_size,
-                model_workers=(
-                    model_workers
-                    if model_workers is not None
-                    else DEFAULT_MODEL_WORKERS
-                ),
-                force=force,
-                retry_errors=retry_errors,
-                results_dest=results_dest,
-            )
 
-        if not skip_models_download:
-            download_default_custom_models()
-        output = _execute_with_optional_sync(
-            run_config,
-            item_loader=load_items,
-            prompt_builder=prompt_for_item,
-        )
-    except EXPECTED_CLI_ERRORS as e:
-        typer.echo(f"ERROR: {e}", err=True)
-        raise typer.Exit(1) from e
+def upload_results_cmd(
+    source: Path = typer.Option(
+        ...,
+        "--source",
+        exists=True,
+        file_okay=False,
+        readable=True,
+        help="Local fab-bench experiment folder to upload.",
+    ),
+    dest: str = typer.Option(..., "--dest", help="Destination gs:// URI."),
+) -> None:
+    """Copy a local fab-bench experiment, and its results, to GCS."""
+    exit_code = run_fab_bench(["upload-experiment", str(source), dest])
+    if exit_code != 0:
+        raise typer.Exit(exit_code)
 
-    _echo_run_output(output)
-    if output["error_count"] > 0:
-        raise typer.Exit(1)
+
+def fetch_results_cmd(
+    experiment: str = typer.Option(
+        ..., "--experiment", help="The experiment's gs:// URI."
+    ),
+    dest: Path = typer.Option(
+        ..., "--dest", file_okay=False, help="Local folder to download into."
+    ),
+    model: str | None = typer.Option(
+        None, "--model", help="Download only this model's results and record."
+    ),
+) -> None:
+    """Download a fab-bench experiment's inputs, records and results, without images."""
+    args = ["fetch-results", "--experiment", experiment, "--dest", str(dest)]
+    if model is not None:
+        args += ["--model", model]
+    exit_code = run_fab_bench(args)
+    if exit_code != 0:
+        raise typer.Exit(exit_code)
 
 
 def _resolve_run_dir(
@@ -285,41 +197,30 @@ def _resolve_run_dir(
 
 
 def extract_pairs_cmd(
-    run_id: str | None = typer.Option(
-        None,
-        "--run-id",
-        help="Run identifier: the run folder under --output-dir.",
-    ),
-    output_dir: Path = typer.Option(
-        Path("results"),
-        "--output-dir",
-        help="Directory that holds the run folder (used with --run-id).",
-    ),
-    run_dir: Path | None = typer.Option(
-        None,
-        "--run-dir",
+    experiment_dir: Path = typer.Option(
+        ...,
+        "--experiment-dir",
         exists=True,
         file_okay=False,
-        help="Path to the run folder itself, instead of --run-id and --output-dir.",
+        readable=True,
+        help="Path to the fab-bench experiment folder.",
     ),
-    items_path: Path | None = typer.Option(
-        None,
+    items_path: Path = typer.Option(
+        ...,
         "--items-path",
         exists=True,
         dir_okay=False,
         readable=True,
         help=(
-            "Items file that gives each response's grade (and so its pair range) and "
-            "is hash-checked against the run. Defaults to the path recorded in the "
-            "run's config.json."
+            "Items file that gives each response's grade (and so its pair range) "
+            "and is hash-checked against the experiment's inputs. Required: "
+            "fab-bench records no items path of its own."
         ),
     ),
 ) -> None:
-    """Extract Q&A pairs from a run's raw responses and report parse problems."""
-    run_dir = _resolve_run_dir(run_id, output_dir, run_dir)
-
+    """Extract Q&A pairs from an experiment's responses and report parse problems."""
     try:
-        summary = extract_run(run_dir, items_path)
+        summary = extract_run(experiment_dir, items_path)
     except (ExtractionError, OSError) as e:
         typer.echo(f"ERROR: {e}", err=True)
         raise typer.Exit(1) from e
@@ -328,7 +229,10 @@ def extract_pairs_cmd(
         f"grade {grade}: {r['min_pairs']}-{r['max_pairs']}"
         for grade, r in summary["pair_ranges"].items()
     )
-    typer.echo(f"Run: {summary['run_id']} (pairs per response by grade; {ranges})")
+    typer.echo(
+        f"Experiment: {summary['experiment_id']} "
+        f"(pairs per response by grade; {ranges})"
+    )
     for model, counts in summary["models"].items():
         statuses = ", ".join(
             f"{k}={v}" for k, v in sorted(counts["status_counts"].items())
@@ -350,12 +254,13 @@ def extract_pairs_cmd(
     match = summary["items_file"]["match"]
     if match is False:
         typer.echo(
-            "WARNING: the items file has changed since the run "
-            "(its SHA-256 differs from the one in config.json)."
+            "WARNING: the items file has changed since the experiment was created "
+            "(its re-rendered inputs hash differs from the experiment's recorded "
+            "inputs_sha256)."
         )
     typer.echo(
         f"Wrote {PAIRS_FILENAME}, {RESPONSE_STATUS_FILENAME} and {SUMMARY_FILENAME} "
-        f"in {run_dir}"
+        f"in {experiment_dir}"
     )
 
 
@@ -369,9 +274,9 @@ def build_judge_llm(
     """Set up fdllm for ``judge_model`` and return the judge ``llm`` adapter.
 
     The only place the judging step touches fdllm, so tests replace this one
-    function. Mirrors run-generation's setup: refresh the shared custom models file
-    (unless skipped), load the .env, register custom models, then check the judge
-    model is registered (``ConfigError`` if not).
+    function: refresh the shared custom models file (unless skipped), load the
+    .env, register custom models, then check the judge model is registered
+    (``ConfigError`` if not).
     """
     if not skip_models_download:
         download_default_custom_models()
@@ -439,14 +344,16 @@ def judge_pairs_cmd(
         "--judge-model",
         help="FDLLM model name of the judge. Each judge model gets its own folder.",
     ),
-    # Not checked by Typer, so a missing or unreadable file exits 1 like any other
-    # unreadable input, through the items loader's error.
-    items_path: Path | None = typer.Option(
-        None,
+    items_path: Path = typer.Option(
+        ...,
         "--items-path",
+        exists=True,
+        dir_okay=False,
+        readable=True,
         help=(
-            "Items file with the passages. Defaults to the path recorded in the "
-            "run's config.json."
+            "Items file with the passages, and is hash-checked against the "
+            "experiment's inputs. Required: fab-bench records no items path of "
+            "its own."
         ),
     ),
     pair_rubric_path: Path | None = typer.Option(
@@ -524,7 +431,7 @@ def judge_pairs_cmd(
         typer.echo(f"ERROR: {e}", err=True)
         raise typer.Exit(1) from e
 
-    typer.echo(f"Run: {summary['run_id']}, judge model: {judge_model}")
+    typer.echo(f"Run: {summary['experiment_id']}, judge model: {judge_model}")
     typer.echo(
         f"Judge calls: {result.calls_reused} reused, {result.calls_made} made, "
         f"{result.calls_failed} failed; {result.store.ignored} saved line(s) "
@@ -532,8 +439,8 @@ def judge_pairs_cmd(
     )
     if not summary["items_file"]["passages_verified"]:
         typer.echo(
-            "WARNING: passages not verified: the run's config.json records no "
-            "items_sha256."
+            "WARNING: passages not verified: the experiment's experiment.json "
+            "records no inputs_sha256."
         )
     if summary["passage_missing"]:
         typer.echo(
@@ -563,11 +470,14 @@ def judge_pairs_cmd(
     )
 
 
-app.command("run-generation")(run_generation_cmd)
+app.command("create-experiment")(create_experiment_cmd)
+app.command("run-experiment")(run_experiment_cmd)
 app.command("extract-pairs")(extract_pairs_cmd)
 app.command("judge-pairs")(judge_pairs_cmd)
 
-# The GCS sync commands are task-agnostic; reuse the phonics ones unchanged.
+# These wrap fab-bench's own GCS sync (fab-bench upload-experiment/fetch-results), not
+# phonics_benchmark's; phonics_benchmark's and decodable_text_generation's own
+# upload-results/fetch-results commands are unchanged.
 app.command("upload-results")(upload_results_cmd)
 app.command("fetch-results")(fetch_results_cmd)
 

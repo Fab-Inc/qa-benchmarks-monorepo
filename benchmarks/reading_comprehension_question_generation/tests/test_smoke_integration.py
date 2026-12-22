@@ -4,10 +4,14 @@ Run with:
     RCQG_SMOKE_MODEL=<model-name> uv run pytest -m integration \
         benchmarks/reading_comprehension_question_generation/tests/test_smoke_integration.py
 
-It needs provider credentials for the chosen model in ``.env`` (or the file named by
-``RCQG_SMOKE_ENV_PATH``) and the user's local one-text workbook (the first ``.xlsx`` in
-``data/english/raw/``, or the file named by ``RCQG_SMOKE_WORKBOOK``). Without those it
-skips. It writes only into a temporary folder, so the user's local data is untouched.
+It needs provider credentials for the chosen model in the repo-root ``.env`` (or the
+file named by ``RCQG_SMOKE_ENV_PATH``), that model registered in the repo-root
+``custom_models.yaml``, and the user's local one-text workbook (the first ``.xlsx``
+in ``data/english/raw/``, or the file named by ``RCQG_SMOKE_WORKBOOK``). Without
+those it skips. The generation run itself goes through a real, local
+``fab_benchmark_runner`` experiment (``create-experiment``/``run-experiment``, a real
+subprocess, one real model call per text); it writes only into a temporary folder, so
+the user's local data is untouched.
 """
 
 import json
@@ -33,7 +37,7 @@ def _local_workbook() -> Path | None:
 
 @pytest.mark.integration
 def test_one_real_model_runs_the_documented_path_and_reports_each_count(
-    tmp_path, ingest_script, build_script
+    tmp_path, ingest_script, build_script, build_inputs_script
 ) -> None:
     model = os.environ.get("RCQG_SMOKE_MODEL")
     workbook = _local_workbook()
@@ -46,32 +50,54 @@ def test_one_real_model_runs_the_documented_path_and_reports_each_count(
     ingest_script.ingest_workbook(workbook, "english", data_root)
     items_path, item_count = build_script.build_items_for_language("english", data_root)
     assert item_count >= 1
+    inputs_path, input_count = build_inputs_script.build_inputs_for_language(
+        "english", data_root, prompt_name=build_inputs_script.DEFAULT_PROMPT_NAME
+    )
+    assert input_count == item_count
 
     runner = CliRunner()
-    out = tmp_path / "out"
+    experiment_dir = tmp_path / "out" / "smoke-it"
     env_path = os.environ.get("RCQG_SMOKE_ENV_PATH", str(REPO_ROOT / ".env"))
-    run = runner.invoke(
+
+    created = runner.invoke(
         app,
         [
-            "run-generation",
-            "--language",
-            "english",
-            "--models",
-            model,
-            "--run-id",
-            "smoke-it",
-            "--output-dir",
-            str(out),
-            "--items-path",
-            str(items_path),
-            "--env-path",
-            env_path,
+            "create-experiment",
+            "--inputs",
+            str(inputs_path),
+            "--dest",
+            str(experiment_dir),
+            "--max-tokens",
+            "none",
         ],
     )
+    assert created.exit_code == 0, created.output
+
+    config_path = tmp_path / "run.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "experiment": str(experiment_dir),
+                "models": [model],
+                "custom_models_path": str(REPO_ROOT / "custom_models.yaml"),
+                "env_path": env_path,
+                "model_workers": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    run = runner.invoke(app, ["run-experiment", "--config", str(config_path)])
     assert run.exit_code == 0, run.output
 
     extract = runner.invoke(
-        app, ["extract-pairs", "--run-id", "smoke-it", "--output-dir", str(out)]
+        app,
+        [
+            "extract-pairs",
+            "--experiment-dir",
+            str(experiment_dir),
+            "--items-path",
+            str(items_path),
+        ],
     )
     assert extract.exit_code == 0, (
         extract.output
@@ -84,7 +110,7 @@ def test_one_real_model_runs_the_documented_path_and_reports_each_count(
     }
     statuses = [
         json.loads(line)
-        for line in (out / "smoke-it" / "response_status.jsonl")
+        for line in (experiment_dir / "response_status.jsonl")
         .read_text(encoding="utf-8")
         .splitlines()
         if line.strip()

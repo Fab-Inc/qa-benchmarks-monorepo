@@ -228,11 +228,11 @@ def build_judge_summary(result: JudgingResult, inputs: JudgingInputs) -> dict[st
     nothing ranks them.
     """
     # load_judging_inputs guarantees pairs.jsonl and response_status.jsonl share
-    # one run_id, so any row's value stands for the whole run.
+    # one experiment_id, so any row's value stands for the whole run.
     rows = inputs.statuses + inputs.pairs
     models = sorted({str(row["model"]) for row in rows})
     return {
-        "run_id": rows[0]["run_id"] if rows else None,
+        "experiment_id": rows[0]["experiment_id"] if rows else None,
         "judge_model": result.judge_model,
         "rubrics": inputs.rubrics,
         "items_file": inputs.items_check,

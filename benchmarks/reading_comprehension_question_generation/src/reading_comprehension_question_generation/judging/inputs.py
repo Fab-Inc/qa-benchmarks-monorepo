@@ -1,6 +1,5 @@
 """Read and validate a run's judging inputs: run files, items file and rubrics."""
 
-import json
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,14 +14,18 @@ from reading_comprehension_question_generation.judging.errors import JudgingErro
 from reading_comprehension_question_generation.pairs import (
     PAIRS_FILENAME,
     RESPONSE_STATUS_FILENAME,
+    ExtractionError,
+    _experiment_record,
+    _rendered_inputs_sha256,
 )
+from reading_comprehension_question_generation.prompts import DEFAULT_PROMPT_NAME
 from reading_comprehension_question_generation.utils import read_jsonl
 
 PAIR_RUBRIC_PATH = Path(__file__).parent.parent / "reading_comp_pair_rubric.yaml"
 SET_RUBRIC_PATH = Path(__file__).parent.parent / "reading_comp_set_rubric.yaml"
 
 PAIR_REQUIRED_FIELDS = (
-    "run_id",
+    "experiment_id",
     "model",
     "benchmark_item_id",
     "text_id",
@@ -32,7 +35,7 @@ PAIR_REQUIRED_FIELDS = (
     "parse_status",
 )
 STATUS_REQUIRED_FIELDS = (
-    "run_id",
+    "experiment_id",
     "model",
     "benchmark_item_id",
     "parse_status",
@@ -109,34 +112,34 @@ def _read_statuses(path: Path) -> list[dict[str, Any]]:
     return statuses
 
 
-def _check_single_run_id(
+def _check_single_experiment_id(
     pairs: list[dict[str, Any]],
     statuses: list[dict[str, Any]],
     pairs_path: Path,
     status_path: Path,
 ) -> None:
     """Fail if ``pairs.jsonl`` and ``response_status.jsonl`` carry more than one
-    ``run_id``.
+    ``experiment_id``.
 
-    The summary reports one ``run_id`` for the run; without this check it would
-    silently pick whichever row sorted first.
+    The summary reports one ``experiment_id`` for the run; without this check it
+    would silently pick whichever row sorted first.
     """
-    run_ids: set[tuple[str, str]] = set()
+    experiment_ids: set[tuple[str, str]] = set()
     for row in pairs:
-        run_ids.add((str(pairs_path), str(row["run_id"])))
+        experiment_ids.add((str(pairs_path), str(row["experiment_id"])))
     for row in statuses:
-        run_ids.add((str(status_path), str(row["run_id"])))
-    unique = {rid for _, rid in run_ids}
+        experiment_ids.add((str(status_path), str(row["experiment_id"])))
+    unique = {eid for _, eid in experiment_ids}
     if len(unique) > 1:
         shown = ", ".join(repr(r) for r in sorted(unique))
         raise JudgingError(
             f"{pairs_path.parent}: pairs.jsonl and response_status.jsonl hold more "
-            f"than one run_id ({shown})"
+            f"than one experiment_id ({shown})"
         )
 
 
 def _check_response_homogeneity(pairs: list[dict[str, Any]], pairs_path: Path) -> None:
-    """Fail if a response's pairs disagree on ``run_id`` or ``text_id``.
+    """Fail if a response's pairs disagree on ``experiment_id`` or ``text_id``.
 
     ``_judge_job`` takes these from the first pair of a response, so a silent
     disagreement would attach the first pair's value to every row in the response.
@@ -144,12 +147,12 @@ def _check_response_homogeneity(pairs: list[dict[str, Any]], pairs_path: Path) -
     groups: dict[tuple[str, str], dict[str, set[str]]] = {}
     for pair in pairs:
         key = (str(pair["model"]), str(pair["benchmark_item_id"]))
-        state = groups.setdefault(key, {"run_id": set(), "text_id": set()})
-        state["run_id"].add(str(pair["run_id"]))
+        state = groups.setdefault(key, {"experiment_id": set(), "text_id": set()})
+        state["experiment_id"].add(str(pair["experiment_id"]))
         state["text_id"].add(str(pair["text_id"]))
 
     for (model, item_id), state in groups.items():
-        for field_name in ("run_id", "text_id"):
+        for field_name in ("experiment_id", "text_id"):
             values = state[field_name]
             if len(values) > 1:
                 shown = ", ".join(repr(v) for v in sorted(values))
@@ -204,56 +207,47 @@ def _check_pair_status_consistency(
 
 
 def _load_passages(
-    run_dir: Path, items_path: Path | None
+    run_dir: Path, items_path: Path
 ) -> tuple[dict[str, str], dict[str, Any]]:
-    """Load passages and check the items file against the hash the run recorded.
+    """Load passages and check the items file against the experiment's own hash.
 
-    The items file is ``items_path`` if given, else the run's recorded
-    ``resolved_config.items_path``. A recorded hash that differs is an error, so
-    nothing is judged against passages the run did not use. With no recorded hash
-    the passages are used but reported as unverified.
+    Reuses ``extract-pairs``'s own re-rendered-inputs-hash machinery: re-renders
+    the items file's prompts and hashes them the same way ``fab-bench`` hashes its
+    stored inputs, and compares that with the experiment's own recorded
+    ``inputs_sha256`` from ``experiment.json``. Unlike ``extract-pairs``, a
+    recorded hash that disagrees with the current one is fatal here: nothing is
+    judged against passages the run may not have used. A missing/unreadable items
+    file or ``experiment.json`` is fatal too.
     """
-    # Determine items file path
-    config_path = run_dir / "config.json"
-    resolved: dict[str, Any] = {}
-
-    if config_path.exists():
-        try:
-            config = json.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise JudgingError(f"Cannot read {config_path}: {exc}") from exc
-
-        resolved = config.get("resolved_config") or {}
-
-    recorded = resolved.get("items_sha256")
-    path = items_path or (
-        Path(resolved["items_path"]) if resolved.get("items_path") else None
-    )
-    if path is None:
-        raise JudgingError(
-            f"No items file: {config_path} records no items_path; pass --items-path."
-        )
-
-    # Load items
     try:
-        items, current = load_items(path)
+        record = _experiment_record(run_dir)
+    except ExtractionError as exc:
+        raise JudgingError(str(exc)) from exc
+
+    try:
+        items, _ = load_items(items_path)
     except ConfigError as exc:
         raise JudgingError(str(exc)) from exc
 
-    if recorded and recorded != current:
+    recorded_inputs_sha256 = record.get("inputs_sha256")
+    current_inputs_sha256 = _rendered_inputs_sha256(items, DEFAULT_PROMPT_NAME)
+
+    if recorded_inputs_sha256 and recorded_inputs_sha256 != current_inputs_sha256:
         raise JudgingError(
-            f"Items file {path} has changed since the run: recorded sha256 "
-            f"{recorded}, current {current}."
+            f"Items file {items_path} has changed since the run: recorded "
+            f"inputs_sha256 {recorded_inputs_sha256}, current {current_inputs_sha256}."
         )
 
     # Extract passages from items
     passages = {item["benchmark_item_id"]: item["text_content"] for item in items}
     items_check = {
-        "items_path": str(path),
-        "recorded_sha256": recorded,
-        "current_sha256": current,
-        "match": (recorded == current) if recorded else None,
-        "passages_verified": bool(recorded),
+        "items_path": str(items_path),
+        "recorded_inputs_sha256": recorded_inputs_sha256,
+        "current_inputs_sha256": current_inputs_sha256,
+        "match": (recorded_inputs_sha256 == current_inputs_sha256)
+        if recorded_inputs_sha256
+        else None,
+        "passages_verified": bool(recorded_inputs_sha256),
     }
     return passages, items_check
 
@@ -298,8 +292,10 @@ def load_judging_inputs(
     statuses = _read_statuses(status_path)
     _check_pair_status_consistency(pairs, statuses, pairs_path, status_path)
     _check_response_homogeneity(pairs, pairs_path)
-    _check_single_run_id(pairs, statuses, pairs_path, status_path)
+    _check_single_experiment_id(pairs, statuses, pairs_path, status_path)
 
+    if items_path is None:
+        raise JudgingError("No items file given; pass --items-path.")
     passages, items_check = _load_passages(run_dir, items_path)
 
     pair_rubric_file = pair_rubric_path or PAIR_RUBRIC_PATH

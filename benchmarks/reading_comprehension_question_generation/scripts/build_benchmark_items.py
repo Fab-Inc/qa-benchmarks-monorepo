@@ -4,7 +4,7 @@ Reads ``data/<language>/texts.jsonl`` (written by ``ingest_texts.py``) and write
 ``data/<language>/benchmark_items.jsonl`` next to it: one item per text, in the same
 order, with exactly four keys:
 
-- ``benchmark_item_id``: the text's ``text_id``. The shared run harness needs this key,
+- ``benchmark_item_id``: the text's ``text_id``. The shared item loader needs this key,
   which ``texts.jsonl`` does not have.
 - ``text_content``: the passage.
 - ``language``: the language name used in the prompt, mapped from the text's
@@ -16,8 +16,9 @@ Only grades 1 to 4 have a pair range (``PAIR_RANGES``), so a record with any oth
 fails the build, naming its ``text_id`` and grade; ingestion itself accepts any positive
 whole number. No other descriptive metadata is copied onto items; analysis joins back to
 ``texts.jsonl`` by ``text_id``. Every text becomes an item: this script filters nothing.
-It is also where any future filtering would be added. The prompt is not built here; it
-is rendered at run time.
+It is also where any future filtering would be added. The prompt is not built here;
+``scripts/build_generation_inputs.py`` renders it ahead of the run, into a ``fab-bench``
+inputs file.
 
 Run from the benchmark folder with (as an example):
 
@@ -174,10 +175,7 @@ def build_benchmark_items(
         raise typer.Exit(1) from exc
 
     typer.echo(f"Built {count} benchmark item(s) in {output_path}")
-    typer.echo(
-        "Next: point a run config's items_path at this file and run "
-        "'reading-comprehension-question-generation run-generation'."
-    )
+    typer.echo("Next: scripts/build_generation_inputs.py --language " + language)
 
 
 def main() -> None:

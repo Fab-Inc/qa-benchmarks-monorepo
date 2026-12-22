@@ -5,22 +5,25 @@ question-and-answer pairs about it, then scores those pairs with an LLM judge ag
 expert rubric. This package covers the whole path: reading the passages, running the
 models, pulling the pairs out of their responses, and judging them.
 
-It reuses the `phonics_benchmark` run harness (config, checkpointed runner, caching, GCS
-sync), as `decodable_text_generation` does. See the phonics README for the shared run
-and config behaviour. What is specific to this package is the data pipeline, the prompt,
-and the pair extraction.
+The generation run step and its results sync run on the standalone
+`packages/fab_benchmark_runner` package's `fab-bench` CLI: this package's prompts are
+pre-rendered into a `fab-bench` inputs file and run as a `fab-bench` experiment, as a
+separate subprocess in that package's own environment (see [Running](#running)). What is
+specific to this package is the data pipeline, the prompt, and the pair extraction.
 
 ## Pipeline
 
-Four commands, run from this folder
+Six commands, run from this folder
 (`benchmarks/reading_comprehension_question_generation`):
 
 ```mermaid
 flowchart LR
     A["workbook (.xlsx)"] -->|"ingest_texts.py"| B["texts.jsonl"]
     B -->|"build_benchmark_items.py"| C["benchmark_items.jsonl"]
-    C -->|"run-generation"| D["responses"]
-    D -->|"extract-pairs"| E["pairs"]
+    C -->|"build_generation_inputs.py"| D["inputs.jsonl"]
+    D -->|"create-experiment"| E["experiment"]
+    E -->|"run-experiment"| F["responses"]
+    F -->|"extract-pairs"| G["pairs"]
 ```
 
 1. **Ingest** one language's workbook into text records:
@@ -36,23 +39,38 @@ flowchart LR
    uv run python scripts/build_benchmark_items.py --language english
    ```
 
-1. **Run** the models:
+1. **Build inputs**: render each item's prompt into a `fab-bench` inputs file:
 
    ```bash
-   uv run rcqg run-generation --language english --models <model-name> \
-       --run-id my-run --output-dir outputs --env-path ../../.env
+   uv run python scripts/build_generation_inputs.py --language english
+   ```
+
+1. **Create the experiment**: store the inputs file so any number of models can run on
+   it, now or later:
+
+   ```bash
+   uv run rcqg create-experiment --inputs data/english/inputs.jsonl \
+       --dest outputs/example-experiment --max-tokens 30000
+   ```
+
+1. **Run** the models over the experiment (a run config names the experiment folder and
+   the models; see [Running](#running)):
+
+   ```bash
+   uv run rcqg run-experiment --config configs/example.json
    ```
 
 1. **Extract** the Q&A pairs from the raw responses:
 
    ```bash
-   uv run rcqg extract-pairs --run-id my-run --output-dir outputs
+   uv run rcqg extract-pairs --experiment-dir outputs/example-experiment \
+       --items-path data/english/benchmark_items.jsonl
    ```
 
 1. **Judge** the Q&A pairs:
 
    ```bash
-   uv run rcqg judge-pairs --run-id my-run --output-dir outputs \
+   uv run rcqg judge-pairs --run-dir outputs/example-experiment \
        --judge-model <judge-model> --env-path ../../.env
    ```
 
@@ -69,7 +87,8 @@ data/<language>/
 ├── raw/<workbook>.xlsx       the filled-in workbook (not in git)
 ├── templates/                the blank-format data-entry workbook
 ├── texts.jsonl               one record per text, 15 fields (not in git)
-└── benchmark_items.jsonl     one item per text, 4 fields (not in git)
+├── benchmark_items.jsonl     one item per text, 4 fields (not in git)
+└── inputs.jsonl              one rendered prompt per item, for fab-bench (not in git)
 ```
 
 **Nothing under `data/` is committed except `data/README.md` and the workbook in
@@ -79,11 +98,14 @@ repository.
 ## The prompt and the pair range
 
 The prompt template is `question_generation` in
-`src/reading_comprehension_question_generation/prompts.yaml`. It is rendered at run time
-from only the passage, the language name, and the grade, and the rendered prompt is
-saved in every result row. Editing the template changes the prompt and so the cache
-identity: earlier cached responses are not reused for the new prompt. Use
-`--prompt-name` to pick another template key.
+`src/reading_comprehension_question_generation/prompts.yaml`. It is rendered ahead of
+the run, from only the passage, the language name, and the grade, by
+`scripts/build_generation_inputs.py` (use `--prompt-name` to pick another template key);
+`fab-bench` stores the rendered prompt once per item and echoes it onto every response
+row. Editing the template changes the rendered prompt and so the experiment's identity
+(`fab-bench` hashes the inputs file): rebuild the inputs file and create a new
+experiment to use a changed template, since an existing experiment's stored inputs never
+change.
 
 The prompt sets the scene: a child reads the passage, then a teacher asks the questions
 aloud and the child answers aloud in their own words. It asks for the questions and
@@ -112,42 +134,76 @@ file. `SKILL_MIX`, keyed the same way, sets the per-grade question-kind mix.
 
 ## Running
 
-Run from a config file or from command-line options. `configs/example.json` is a
-starting point; its `models` entry is a placeholder.
+`create-experiment` and `run-experiment` are thin wrappers: each builds the equivalent
+`fab-bench` command line and runs it as a subprocess,
+`uv run --project packages/fab_benchmark_runner fab-bench <args>`, from the same working
+directory the `rcqg` command itself runs from. `fab-bench`'s own progress output and
+errors stream straight to the console; this package never imports `fab_benchmark_runner`
+itself.
 
 ```bash
-uv run rcqg run-generation --config configs/example.json
+uv run rcqg create-experiment --inputs data/english/inputs.jsonl \
+    --dest outputs/example-experiment --max-tokens 30000
 ```
 
-The options match `decodable_text_generation`: `--run-id`, `--timestamped-output`,
-`--models` (comma-separated or a JSON array) or repeated `--model`, `--output-dir`,
-`--items-path`, `--custom-models-path`, `--skip-models-download`, `--env-path`,
-`--prompt-name`, `--max-tokens`, `--chunk-size`, `--model-workers`, `--force`,
-`--retry-errors`, and `--results-dest`. `upload-results` and `fetch-results` are the
-phonics ones, unchanged.
+- `--dest` is a local folder or a `gs://` URI. Creating the same experiment again (same
+  inputs and destination) changes nothing; a folder holding a different experiment is
+  refused.
+- `--experiment-id` names the experiment (it does not have to match the destination
+  folder's name) and defaults to a short hash of its contents.
+- `--max-tokens` is required: a number, or `none` for no limit. It never changes after
+  creation; to raise it, create the experiment again in another folder.
 
-- `--items-path` defaults to `data/<language>/benchmark_items.jsonl` in this folder.
-- Responses are cached, so rerunning a finished run does nothing. Use `--force` to rerun
-  everything or `--retry-errors` to rerun only failed calls.
-- Set `--max-tokens` (the example uses 30000) so reasoning models do not run out of room
-  before they answer.
-- Before a run the CLI downloads the latest shared `custom_models.yaml` unless you pass
-  `--skip-models-download`; then it uses the file at `--custom-models-path` (the shared
-  repo-root file by default).
+```bash
+uv run rcqg run-experiment --config configs/example.json
+```
+
+A run config names the experiment and the models to run; `configs/example.json` is a
+starting point (its `models` entry is a placeholder):
+
+```json
+{
+  "experiment": "../outputs/example-experiment",
+  "models": ["your-registered-model-name"],
+  "custom_models_path": "../../../custom_models.yaml",
+  "env_path": "../../../.env",
+  "chunk_size": 20,
+  "model_workers": 4
+}
+```
+
+(paths in a config file resolve against the config's own folder, so `../outputs/...`
+here means `outputs/` in this benchmark folder, the same `outputs/example-experiment`
+the `create-experiment` example above creates.)
+
+- Responses are cached, so rerunning a finished experiment does nothing. Use `--force`
+  to rerun everything or `--retry-errors` to rerun only failed calls (not combinable).
+- `chunk_size` is how many calls per model between checkpoints; `model_workers` is how
+  many models run in parallel.
+- Without `custom_models_path`/`custom_models_uri`, the public `custom_models.yaml` is
+  refreshed automatically before the run.
+- Both commands work fully locally: a local `--dest` and a local `experiment` path in
+  the run config need no GCS bucket or cloud credentials.
+
+`upload-results`/`fetch-results` wrap
+`fab-bench upload-experiment`/`fab-bench fetch-results` to sync a local experiment to or
+from GCS; both are optional.
 
 ### Results layout
 
 ```text
-<output-dir>/<run-id>/
-├── config.json               resolved config, items hash, per-model settings
-├── log.json
-└── responses/responses_<model>.jsonl     one row per text, with the raw output
+<experiment-dir>/
+├── experiment.json                        what defines the experiment; only max_tokens changes
+├── inputs.jsonl                           the stored, rendered prompts, one per item
+├── responses/responses_<model>.jsonl      one row per call, with the raw output
+└── models/<model>.json                    that model's settings and run history
 ```
 
 ## Extracting pairs
 
-`extract-pairs` reads a run's raw responses and writes three files into the run folder
-(reruns overwrite them). It takes `--run-id` with `--output-dir`, or `--run-dir`.
+`extract-pairs` reads an experiment's raw responses and writes three files into the
+experiment folder (reruns overwrite them). It takes a required `--experiment-dir` and a
+required `--items-path`.
 
 | File                      | Contents                                                                                                                                                                 |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -155,15 +211,16 @@ phonics ones, unchanged.
 | `response_status.jsonl`   | one row per response: `call_status`, `parse_status`, `status_detail`, `min_pairs`, `max_pairs`, and the extracted pair count                                             |
 | `extraction_summary.json` | the grade-to-range table, then per model: responses, total pairs, counts by status; and whether the items file is unchanged                                              |
 
-Response rows do not record the grade, so extraction reads it from the items file: the
-path recorded in the run's `config.json`, or `--items-path` (needed when the run used a
-`gs://` path or the file has moved). A missing or unreadable items file fails
-extraction, naming the file and writing nothing, because no response has a range without
-it. A response whose item is not in the file, or whose item has a grade outside 1 to 4,
-is different: it is reported per response as `no_pair_range`, like a failed call, rather
-than stopping the run. Extraction uses the items file as it is now, so rebuilding it
-with different grades after a run changes the ranges used; the hash warning flags a
-rebuilt file.
+Response rows do not record the grade, so extraction reads it from the items file named
+by `--items-path`: `fab-bench` has no notion of a benchmark's items file, so there is no
+default to fall back to. A missing or unreadable items file fails extraction, naming the
+file and writing nothing, because no response has a range without it. A response whose
+item is not in the file, or whose item has a grade outside 1 to 4, is different: it is
+reported per response as `no_pair_range`, like a failed call, rather than stopping the
+run. Extraction also re-renders every item's prompt (the same way
+`build_generation_inputs.py` does) and compares its hash with the experiment's own
+recorded `inputs_sha256`, warning, not failing, when `benchmark_items.jsonl` was edited
+(or the inputs file rebuilt) after the experiment was created.
 
 The parser takes the last JSON array in the response that holds at least one valid pair.
 It skips code fences, preamble, and trailing text, and removes `<think>` blocks. A valid
@@ -204,15 +261,26 @@ cd benchmarks/reading_comprehension_question_generation
 uv run python scripts/ingest_texts.py --language english \
     --workbook data/english/raw/<your workbook>.xlsx
 uv run python scripts/build_benchmark_items.py --language english
-uv run rcqg run-generation --language english --models <model-name> \
-    --run-id smoke --output-dir outputs --env-path ../../.env
-uv run rcqg extract-pairs --run-id smoke --output-dir outputs
+uv run python scripts/build_generation_inputs.py --language english
+uv run rcqg create-experiment --inputs data/english/inputs.jsonl \
+    --dest outputs/smoke --max-tokens 30000
+cat > outputs/smoke-run.json <<'EOF'
+{
+  "experiment": "smoke",
+  "models": ["<model-name>"],
+  "env_path": "../../../.env"
+}
+EOF
+uv run rcqg run-experiment --config outputs/smoke-run.json
+uv run rcqg extract-pairs --experiment-dir outputs/smoke \
+    --items-path data/english/benchmark_items.jsonl
 ```
 
 A good result is `ok=1` for the model in the last command's output, with a pair count
 inside the range for the text's grade (see the table above); open
 `outputs/smoke/pairs.jsonl` to read the pairs. A `count_mismatch` or parse status is
-reported, not an error.
+reported, not an error. Everything here is local: no GCS bucket or cloud credentials are
+needed, only the provider API key in `.env` for the model you pick.
 
 ### Opt-in test with a real model
 
@@ -271,9 +339,9 @@ Overproducing above the floor is not penalised — the divisor just grows with
 ## Results layout after extraction and judging
 
 ```text
-outputs/<run-id>/
-├── config.json, log.json
-├── responses/responses_<model>.jsonl          raw output, one row per text
+<experiment-dir>/
+├── experiment.json, inputs.jsonl, models/<model>.json
+├── responses/responses_<model>.jsonl          raw output, one row per call
 ├── pairs.jsonl                                one row per extracted pair
 ├── response_status.jsonl                      one row per response, with parse_status
 ├── extraction_summary.json
