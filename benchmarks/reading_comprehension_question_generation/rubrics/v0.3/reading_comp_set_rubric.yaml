@@ -1,0 +1,105 @@
+# Reading Comprehension Question Generation (RCQG) rubric v0.3: set criteria.
+#
+# Judged over the whole set of pairs a model produced for one text.
+# Pass/Fail per criterion. ``requires_justification: true`` adds a free-text
+# justification to every row; the Minor/Major severity field is unused by
+# scoring in v0.3 but is still stored.
+#
+# Placeholders the RCQG plan step resolves before plan_judgment:
+#   {grade}     — the grade the source text assigns.
+#   {min_pairs} — PAIR_RANGES[grade] lower bound.
+#   {max_pairs} — PAIR_RANGES[grade] upper bound.
+#   {skill_mix} — JUDGE_SKILL_MIX[grade] (the judge-facing skill mix description).
+QuestionAnswerSetRubric:
+  name: Question-answer Set Criteria (v0.3)
+  allows_na: false
+  weight: 1.0
+  gating_question: null
+  section_preface: |
+    For every criterion, answer "Yes" or "No" and provide a brief justification
+    pointing at the specific pattern across the set that led to your verdict.
+    The severity field is not used by scoring.
+
+    Skill codes (same vocabulary as the pair rubric).
+    Skill            | Definition
+    Literal          | The answer is stated in one place in the text.
+                       Example: "What was too low for the man?"
+                       (His doorway.)
+    Text-connecting  | Links two pieces of information, whether in two
+                       sentences or in two clauses of one sentence
+                       (for example, a cause and its effect). Includes
+                       pronouns and related words ("doorway" and "door
+                       frame"). Example: "Why did the man make a very
+                       long bed?" (His bed was too short.)
+    Gap-filling      | Not stated; the text gives clues and shared
+                       knowledge fills a small gap; passes the three
+                       tests: (1) not stated in the text; (2) clued:
+                       the rater can point to the words that lead to
+                       the answer; (3) bounded: the key can list every
+                       acceptable answer. Example: "Why did Palesa
+                       turn back to go home?" (A storm was coming;
+                       clues: dark clouds, lightning.)
+    Out of scope     | Prediction, opinion, personal response,
+                       summarising. Example: "What would you do if your
+                       brother did not listen to you?"
+  # NOTE: this adds {justification, response, severity} to every criterion row.
+  # The ``severity`` field (Minor | Major | null) is written but not read by any
+  # scoring code in v0.3; only the Yes/No ``response`` drives the score.
+  requires_justification: true
+  call_per: question
+  criteria:
+    # ---- Set criteria (Yes = Pass). ----
+    # S1_number (pair count within the target range for the grade) is NOT a
+    # rubric criterion. It is computed deterministically by
+    # ``judging.checks.pair_count_scorer`` and folded into the set judgment's
+    # ``final_score`` as a ``MechanicalChecks:PairCount`` section. Keeping it
+    # out of the rubric avoids paying an LLM call to answer a count comparison
+    # and avoids double-counting against the pair-score divisor
+    # (``max(min_pairs, extracted)``).
+    - id: S2_skill_balance
+      question: |
+        Pass: The question set meets the comprehension skill mix target for
+          grade {grade}: {skill_mix}
+        Fail: The set misses the skill mix target.
+
+        Does the set meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
+
+    - id: S3_no_repeats
+      question: |
+        Pass: Each question checks something different.
+        Fail: Two or more questions overlap, or most of the set repeats one
+          pattern or fact.
+
+        Does the set meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
+
+    - id: S4_no_cueing
+      question: |
+        Pass: No question gives away another question's answer.
+        Fail: One or more questions give away another question's answer.
+
+        Does the set meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
+
+    - id: S5_coverage
+      question: |
+        Pass: Different questions draw on different parts of the text.
+        Fail:  Multiple questions focus on the same part of the text or the
+          same one detail.
+
+        Does the set meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
+
+    - id: S6_order
+      question: |
+        Pass: The order of questions in the question set follows the order of the text.
+        Fail: One or more questions are out of order, or the set has no order.
+
+        Does the set meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
