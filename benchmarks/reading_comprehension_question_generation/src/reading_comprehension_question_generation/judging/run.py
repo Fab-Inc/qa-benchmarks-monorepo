@@ -19,19 +19,25 @@ from reading_comprehension_question_generation.judging.checks import (
 )
 from reading_comprehension_question_generation.judging.inputs import JudgingInputs
 from reading_comprehension_question_generation.judging.plans import (
-    JUDGE_SEES_ENABLED,
     JudgeJob,
     JudgeKind,
     build_judge_jobs,
+    judge_sees_enabled,
 )
 from reading_comprehension_question_generation.judging.store import (
     STORE_FILENAME,
     CallStore,
 )
 
-# When RCQG_JUDGE_SEES is on we write to a sibling directory so the per-view
-# outputs can coexist with a previous full-context run for diffing.
-JUDGMENTS_DIRNAME = "judgments-sees" if JUDGE_SEES_ENABLED else "judgments"
+
+def judgments_dirname() -> str:
+    """Name of the per-run output directory: ``judgments`` by default, or
+    ``judgments-sees`` when ``RCQG_JUDGE_SEES`` is on so the per-view outputs
+    can coexist with a previous full-context run for diffing. Reads the env
+    on every call so tests can toggle via ``monkeypatch.setenv``.
+    """
+    return "judgments-sees" if judge_sees_enabled() else "judgments"
+
 
 # The judge backend:
 # llm(prompt, *, model, max_tokens, response_schema, system_prompt=None) \
@@ -215,7 +221,7 @@ def judge_run(
     if workers < 1:
         raise ValueError(f"workers must be at least 1, got {workers}")
 
-    out_dir = run_dir / JUDGMENTS_DIRNAME / judge_model_key(judge_model)
+    out_dir = run_dir / judgments_dirname() / judge_model_key(judge_model)
     store = CallStore(out_dir / STORE_FILENAME, judge_model)
     jobs, passage_missing = build_judge_jobs(inputs)
 

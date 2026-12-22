@@ -25,11 +25,20 @@ from reading_comprehension_question_generation.prompts import (
 # criteria share one view in v0.3.2). Revert is: unset the env var; the
 # flag itself is a few isolated branches so removing the feature is a
 # single-commit revert.
-JUDGE_SEES_ENABLED = os.environ.get("RCQG_JUDGE_SEES", "").lower() in {
-    "1",
-    "true",
-    "yes",
-}
+# Env-only, no CLI flag: experimental knob we do not want to expose as a
+# first-class option until the view mapping settles.
+_JUDGE_SEES_ENV_VAR = "RCQG_JUDGE_SEES"
+_TRUTHY = frozenset({"1", "true", "yes"})
+
+
+def judge_sees_enabled() -> bool:
+    """Whether per-criterion-view mode is active.
+
+    Reads ``RCQG_JUDGE_SEES`` on every call so tests can toggle the flag
+    with ``monkeypatch.setenv`` without reloading the module.
+    """
+    return os.environ.get(_JUDGE_SEES_ENV_VAR, "").lower() in _TRUTHY
+
 
 # Per-criterion views from RCQG_Rubric_v0.3.2_short_for_UI.xlsx "Judge Sees".
 # Token meanings at the PAIR level (what each pair criterion can see about the
@@ -94,14 +103,14 @@ assert not _invalid_views, (
 )
 assert _PAIR_DEFAULT_VIEW in ALLOWED_PAIR_VIEWS
 
-# For judge instructions. Changing any of these changes every call's fingerprint,
-# so every pair and set is judged again.
+# Context header and pair subject are stable; changing either changes every
+# call's fingerprint. ``PAIR_SUBJECT`` is the full-view default; when
+# RCQG_JUDGE_SEES is on, ``_plan_pair_with_views`` picks a view-specific
+# subject from ``_PAIR_SUBJECTS`` instead (``_subject_for_pair_view``).
 CONTEXT_HEADER = "PASSAGE (the text the questions are about):"
-# Pair subject used in the flag-off (full) path. When JUDGE_SEES is on each
-# sub-plan picks the view-specific subject from _PAIR_SUBJECTS instead.
 PAIR_SUBJECT = _PAIR_SUBJECTS[_PAIR_DEFAULT_VIEW]
-# Set subject depends on the flag: narrow view drops answers, full view keeps
-# them. Set criteria all share one view (there is no per-set dispatch).
+# Set-side has only one view either way; when the flag is on we drop the
+# "and their answer keys" clause so the subject sentence matches the prompt.
 SET_SUBJECT_WITH_ANSWERS = (
     "a whole set of reading comprehension questions and their answer keys, "
     "written about the passage above"
@@ -109,9 +118,15 @@ SET_SUBJECT_WITH_ANSWERS = (
 SET_SUBJECT_WITHOUT_ANSWERS = (
     "a set of reading comprehension questions written about the passage above"
 )
-SET_SUBJECT = (
-    SET_SUBJECT_WITHOUT_ANSWERS if JUDGE_SEES_ENABLED else SET_SUBJECT_WITH_ANSWERS
-)
+
+
+def set_subject() -> str:
+    """Set-side subject sentence matching the current flag state."""
+    return (
+        SET_SUBJECT_WITHOUT_ANSWERS
+        if judge_sees_enabled()
+        else SET_SUBJECT_WITH_ANSWERS
+    )
 
 
 def _subject_for_pair_view(view: frozenset[str]) -> str:
@@ -194,14 +209,18 @@ def _set_text_questions_only(pairs: list[dict[str, Any]]) -> str:
 
 
 def _pair_text_for_view(pair: dict[str, Any], view: frozenset[str]) -> str:
-    """One pair rendered through a view spec: question and/or answers only."""
-    parts: list[str] = []
-    if "question" in view:
-        parts.append(f"Question: {pair['question']}")
+    """One pair rendered through a view spec: question and/or answers only.
+
+    Every entry in ``ALLOWED_PAIR_VIEWS`` contains ``"question"``, so the
+    returned text always starts with the pair's question. Add a view without
+    ``"question"`` to ``_PAIR_SUBJECTS`` only after deciding what the prompt's
+    "TEXT TO EVALUATE" block should contain instead.
+    """
+    assert "question" in view, f"view must include 'question'; got {sorted(view)}"
+    parts = [f"Question: {pair['question']}"]
     if "answers" in view:
         parts.append(f"Answer: {_answer_text(pair)}")
-    # Nothing in the view → a benign placeholder; the engine still wraps it.
-    return "\n".join(parts) if parts else "(no item content shown for this criterion)"
+    return "\n".join(parts)
 
 
 def _merge_sub_plans(plans: list[JudgePlan], rubric_order: list[str]) -> JudgePlan:
@@ -384,11 +403,14 @@ def build_judge_jobs(
         # build context for the passage
         context = _context_text(passage)
         placeholders = _item_placeholders(item_id, inputs)
+        # Read the flag once per item so a mid-build env change can't
+        # produce a plan that mixes view and full-view calls.
+        sees = judge_sees_enabled()
         for pair in qa_pairs:
             # per-pair judgment. When RCQG_JUDGE_SEES is on each criterion
             # receives only its declared view; otherwise every criterion gets
             # the full text+question+answer bundle as before.
-            if JUDGE_SEES_ENABLED:
+            if sees:
                 plan = _plan_pair_with_views(
                     pair,
                     rubric=inputs.pair_rubric,
@@ -414,11 +436,7 @@ def build_judge_jobs(
         # per-set judgment. When RCQG_JUDGE_SEES is on every set criterion
         # shares the one view {text, question set}, so the plan has one
         # uniform JudgeItem with questions-only text; no per-criterion split.
-        set_text = (
-            _set_text_questions_only(qa_pairs)
-            if JUDGE_SEES_ENABLED
-            else _set_text(qa_pairs)
-        )
+        set_text = _set_text_questions_only(qa_pairs) if sees else _set_text(qa_pairs)
         set_plan = plan_judgment(
             JudgeItem(
                 text=set_text,
@@ -426,7 +444,7 @@ def build_judge_jobs(
                 placeholders=placeholders,
             ),
             rubric=inputs.set_rubric,
-            subject=SET_SUBJECT,
+            subject=set_subject(),
         )
         jobs.append(JudgeJob(JudgeKind.SET, model, item_id, None, qa_pairs, set_plan))
 

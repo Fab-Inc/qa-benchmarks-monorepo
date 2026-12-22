@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 from reading_comprehension_question_generation.judging import (
     JUDGE_SUMMARY_FILENAME,
-    JUDGMENTS_DIRNAME,
     PAIR_JUDGMENTS_FILENAME,
     SET_JUDGMENTS_FILENAME,
     STORE_FILENAME,
@@ -28,10 +27,12 @@ from reading_comprehension_question_generation.judging import (
     build_judge_summary,
     judge_model_key,
     judge_run,
+    judgments_dirname,
     load_judging_inputs,
     write_judging_outputs,
 )
 from reading_comprehension_question_generation.judging import inputs as judging_inputs
+from reading_comprehension_question_generation.judging import plans as judging_plans
 from reading_comprehension_question_generation.pairs import extract_run
 from reading_comprehension_question_generation.utils import read_jsonl
 from rubric_judge import (
@@ -76,7 +77,7 @@ def _judge_and_write(run_dir: Path, llm, *, judge_model: str = JUDGE, workers=2)
 
 
 def _output_bytes(run_dir: Path, judge_model: str = JUDGE) -> dict[str, bytes]:
-    out = run_dir / JUDGMENTS_DIRNAME / judge_model_key(judge_model)
+    out = run_dir / judgments_dirname() / judge_model_key(judge_model)
     return {name: (out / name).read_bytes() for name in OUTPUT_FILES}
 
 
@@ -518,6 +519,90 @@ def test_a_repeated_pair_index_within_a_response_is_an_error(judging_run) -> Non
         build_judge_jobs(inputs)
 
 
+# --- RCQG_JUDGE_SEES per-criterion views ----------------------------------------
+
+
+def test_judge_sees_flag_routes_pair_criteria_to_view_specific_prompts(
+    monkeypatch, judging_run
+) -> None:
+    """With ``RCQG_JUDGE_SEES=1``, each pair criterion's prompt contains only
+    the slice of {passage, question, answers} its PAIR_VIEWS entry declares,
+    and the ``You are evaluating {subject}`` sentence matches that view.
+    """
+    monkeypatch.setenv("RCQG_JUDGE_SEES", "1")
+    assert judging_plans.judge_sees_enabled() is True
+    # The output dir switches with the flag (read at call time, no reload).
+    assert judgments_dirname() == "judgments-sees"
+
+    inputs = load_judging_inputs(judging_run())
+    jobs, _ = build_judge_jobs(inputs)
+    pair_job = next(j for j in jobs if j.kind is JudgeKind.PAIR)
+    pair = pair_job.pairs[0]
+    passage = inputs.passages[pair_job.benchmark_item_id]
+
+    # The one pair's question and first answer, enough to grep for presence.
+    q_marker = pair["question"]
+    a_marker = pair["answers"][0]
+    passage_marker = passage[:30]
+
+    # Every applicable pair criterion must appear exactly once in the merged
+    # plan's calls, in rubric order (sanity vs _merge_sub_plans).
+    rubric_ids = [c.id for s in inputs.pair_rubric.values() for c in s.criteria]
+    plan_ids = [c.criterion_ids[0] for c in pair_job.plan.calls]
+    assert plan_ids == rubric_ids
+
+    for call in pair_job.plan.calls:
+        cid = call.criterion_ids[0]
+        view = judging_plans.PAIR_VIEWS.get(cid, judging_plans._PAIR_DEFAULT_VIEW)
+        prompt = call.prompt
+        # Passage, question, answer presence match the view declaration.
+        assert (passage_marker in prompt) is ("text" in view), (
+            f"{cid}: passage presence does not match view {sorted(view)}"
+        )
+        assert (q_marker in prompt) is ("question" in view), (
+            f"{cid}: question presence does not match view {sorted(view)}"
+        )
+        assert (a_marker in prompt) is ("answers" in view), (
+            f"{cid}: answer presence does not match view {sorted(view)}"
+        )
+        # Subject sentence matches view (no false claims about answer keys /
+        # passage when they are absent).
+        assert judging_plans._subject_for_pair_view(view) in prompt, (
+            f"{cid}: view-specific subject missing from prompt"
+        )
+
+
+def test_judge_sees_flag_strips_answers_from_set_prompts(
+    monkeypatch, judging_run
+) -> None:
+    """With the flag on, set-rubric calls render questions-only text (no
+    ``Answer:`` lines) and the subject sentence omits ``and their answer keys``.
+    """
+
+    monkeypatch.setenv("RCQG_JUDGE_SEES", "1")
+
+    inputs = load_judging_inputs(judging_run())
+    jobs, _ = build_judge_jobs(inputs)
+    set_job = next(j for j in jobs if j.kind is JudgeKind.SET)
+
+    for call in set_job.plan.calls:
+        assert "\nAnswer:" not in call.prompt, (
+            "set-rubric prompt must not carry answer lines under RCQG_JUDGE_SEES"
+        )
+        assert judging_plans.SET_SUBJECT_WITHOUT_ANSWERS in call.prompt
+        assert judging_plans.SET_SUBJECT_WITH_ANSWERS not in call.prompt
+
+
+def test_pair_views_rejects_unsupported_view_combinations() -> None:
+    """Adding a PAIR_VIEWS entry that is not in ALLOWED_PAIR_VIEWS must fail
+    fast via ``_subject_for_pair_view``; this closes the only other edit path
+    (updating PAIR_VIEWS without updating ``_PAIR_SUBJECTS``).
+    """
+
+    with pytest.raises(JudgingError, match="No subject sentence defined"):
+        judging_plans._subject_for_pair_view(frozenset({"text", "answers"}))
+
+
 # --- judging loop, store and outputs ---------------------------------------------
 
 
@@ -680,7 +765,7 @@ def test_an_interrupted_run_resumes_without_repeating_completed_calls(
     inputs = load_judging_inputs(run_dir)
     jobs, _ = build_judge_jobs(inputs)
     planned = sum(len(job.plan.calls) for job in jobs)
-    store_path = run_dir / JUDGMENTS_DIRNAME / judge_model_key(JUDGE) / STORE_FILENAME
+    store_path = run_dir / judgments_dirname() / judge_model_key(JUDGE) / STORE_FILENAME
     first_plan_calls = len(jobs[0].plan.calls)
 
     with pytest.raises(fake_judge.Interrupted):
@@ -714,7 +799,7 @@ def test_editing_one_criterion_question_rejudges_only_that_criterion(
     run_dir = judging_run()
     use_rubrics()
     _judge_and_write(run_dir, fake_judge())
-    store_path = run_dir / JUDGMENTS_DIRNAME / judge_model_key(JUDGE) / STORE_FILENAME
+    store_path = run_dir / judgments_dirname() / judge_model_key(JUDGE) / STORE_FILENAME
     before = {
         (e["kind"], e["benchmark_item_id"], e["pair_index"], e["call_key"]): e[
             "call_sha"
@@ -769,7 +854,7 @@ def test_a_failed_call_leaves_na_rows_is_not_saved_and_is_retried_next_run(
         assert rows[failing]["response"] == "N/A"
         # AC-014: absent from call_shas and from the store.
         assert not [key for key in row["call_shas"] if key.endswith(failing)]
-    store = run_dir / JUDGMENTS_DIRNAME / judge_model_key(JUDGE) / STORE_FILENAME
+    store = run_dir / judgments_dirname() / judge_model_key(JUDGE) / STORE_FILENAME
     assert not [e for _, e in read_jsonl(store) if e["call_key"].endswith(failing)]
     counts = summary["models"]["m-a"]
     assert counts["set_judgments_with_failed_sections"] == 2

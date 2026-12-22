@@ -256,6 +256,39 @@ prompt (via `SKILL_MIX`). One source module; the rubric cannot drift from the pr
 holds the model-facing imperative ("what to produce"). Both have the same grade keys,
 enforced by an in-module assertion.
 
+### Experimental: per-criterion views (`RCQG_JUDGE_SEES`)
+
+Set `RCQG_JUDGE_SEES=1` to narrow what each pair criterion sees. Instead of every
+criterion receiving the full `{passage, question, answers}` bundle, each criterion
+receives only the slice its `PAIR_VIEWS` entry declares (mirroring the "Judge Sees"
+column of the v0.3.2 raw rubric spreadsheet).
+
+The motivation is that the model's provided `answers` are part of what's being
+evaluated, not ground truth. For criteria that assess question quality (e.g.
+`G2_question_guessable`, `I3_one_answer`, `I7_useful`), showing the judge the model's
+answer biases its reasoning; the right procedure is to read the passage, read the
+question, derive the correct answer, and then judge. Withholding the model's answer
+forces that path.
+
+```bash
+RCQG_JUDGE_SEES=1 uv run rcqg judge-pairs \
+    --run-id my-run --output-dir outputs \
+    --judge-model <judge-model> --env-path ../../.env
+```
+
+When on, judge outputs land in `judgments-sees/` (sibling of `judgments/`) so a
+narrow-view run can coexist with a baseline run for diffing. The full-view path is
+unchanged; switch the flag off and judging behaves exactly as before.
+
+The view mapping lives in `PAIR_VIEWS` in `judging/plans.py`; adding a new view
+combination requires adding an entry to `_PAIR_SUBJECTS` (so the "You are evaluating
+{subject}" sentence accurately reflects what the prompt actually shows). An import-time
+assertion rejects `PAIR_VIEWS` entries that reference an unsupported combination.
+
+The env-only flag is intentional — this is an experiment, not a promoted first-class
+option. If per-view judging settles as the default, promote it to a CLI flag at that
+point.
+
 ### Scoring
 
 `judge_summary.json` scores each benchmark item (one response) on a 0–100 scale.
