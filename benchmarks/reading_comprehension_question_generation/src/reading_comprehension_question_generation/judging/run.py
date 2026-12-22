@@ -19,6 +19,7 @@ from reading_comprehension_question_generation.judging.checks import (
 )
 from reading_comprehension_question_generation.judging.inputs import JudgingInputs
 from reading_comprehension_question_generation.judging.plans import (
+    JUDGE_SEES_ENABLED,
     JudgeJob,
     JudgeKind,
     build_judge_jobs,
@@ -28,7 +29,9 @@ from reading_comprehension_question_generation.judging.store import (
     CallStore,
 )
 
-JUDGMENTS_DIRNAME = "judgments"
+# When RCQG_JUDGE_SEES is on we write to a sibling directory so the per-view
+# outputs can coexist with a previous full-context run for diffing.
+JUDGMENTS_DIRNAME = "judgments-sees" if JUDGE_SEES_ENABLED else "judgments"
 
 # The judge backend:
 # llm(prompt, *, model, max_tokens, response_schema, system_prompt=None) \

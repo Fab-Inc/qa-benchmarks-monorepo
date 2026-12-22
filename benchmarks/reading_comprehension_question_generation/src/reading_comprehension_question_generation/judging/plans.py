@@ -1,11 +1,14 @@
 """Turn a run's pairs into judge plans: one per pair and one per response (set)."""
 
+import os
 from collections import defaultdict
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
 from rubric_judge import JudgeItem, JudgePlan, plan_judgment
+from rubric_judge.plan import SectionPlan
+from rubric_judge.rubric import Criterion, Section
 
 from reading_comprehension_question_generation.judging.errors import JudgingError
 from reading_comprehension_question_generation.judging.inputs import JudgingInputs
@@ -16,17 +19,115 @@ from reading_comprehension_question_generation.prompts import (
     pair_range,
 )
 
+# EXPERIMENTAL: when RCQG_JUDGE_SEES=1, pair criteria receive only the
+# information the rubric's "Judge Sees" column declares, not the full
+# text+question+answer bundle. Keeps the set rubric unchanged (all set
+# criteria share one view in v0.3.2). Revert is: unset the env var; the
+# flag itself is a few isolated branches so removing the feature is a
+# single-commit revert.
+JUDGE_SEES_ENABLED = os.environ.get("RCQG_JUDGE_SEES", "").lower() in {
+    "1",
+    "true",
+    "yes",
+}
+
+# Per-criterion views from RCQG_Rubric_v0.3.2_short_for_UI.xlsx "Judge Sees".
+# Token meanings at the PAIR level (what each pair criterion can see about the
+# one pair being judged):
+#   "text":     include the passage in the judge call's context
+#   "question": include this pair's question
+#   "answers":  include this pair's ``answers`` list (the full set of acceptable
+#               alternatives — the Excel calls this "answer set")
+# All set criteria in v0.3.2 share the one view {text, question} where
+# "question" means every question in the response numbered in pair_index order
+# (the Excel calls this "question set"). No set criterion needs answers, so
+# there is no answers-at-set-level view.
+# Subject sentences the engine writes into every judge prompt as
+# "You are evaluating {subject}." Each subject must accurately describe
+# what the specific call actually shows — adding a new view combination
+# means adding both an ALLOWED_PAIR_VIEWS entry and a _PAIR_SUBJECTS entry.
+_PAIR_SUBJECTS: dict[frozenset[str], str] = {
+    frozenset({"text", "question", "answers"}): (
+        "a reading comprehension question and its answer key, "
+        "written about the passage above"
+    ),
+    frozenset({"text", "question"}): (
+        "a reading comprehension question written about the passage above"
+    ),
+    frozenset({"question"}): "a reading comprehension question",
+}
+# The only pair-criterion views PAIR_VIEWS is allowed to use. Keep this small
+# and deliberate: every entry needs a matching subject sentence and renders a
+# specific slice of {text, question, answers} into the judge prompt.
+ALLOWED_PAIR_VIEWS: frozenset[frozenset[str]] = frozenset(_PAIR_SUBJECTS)
+
+PAIR_VIEWS: dict[str, frozenset[str]] = {
+    "G1_text_not_sufficient": frozenset({"text", "question"}),
+    "G2_question_guessable": frozenset({"text", "question"}),
+    "G3_question_gives_away_answer": frozenset({"text", "question"}),
+    "G4_question_premise_false": frozenset({"text", "question"}),
+    "G5_key_incorrect": frozenset({"text", "question", "answers"}),
+    "I1_skill_in_scope": frozenset({"text", "question"}),
+    "I2a_one_focus": frozenset({"text", "question"}),
+    "I2b_clear_referents": frozenset({"text", "question"}),
+    "I2c_no_text_position_references": frozenset({"question"}),
+    "I3_one_answer": frozenset({"text", "question"}),
+    "I4_language": frozenset({"text", "question"}),
+    "I5_oral_answer": frozenset({"text", "question", "answers"}),
+    "I6_key_complete": frozenset({"text", "question", "answers"}),
+    "I7_useful": frozenset({"text", "question"}),
+    "I8_tone": frozenset({"text", "question"}),
+}
+# Default when a pair criterion id isn't in PAIR_VIEWS (preserves today's
+# "send everything" behaviour so a new criterion doesn't silently narrow).
+_PAIR_DEFAULT_VIEW = frozenset({"text", "question", "answers"})
+
+# Fail fast on an invalid PAIR_VIEWS entry so a typo in the mapping is
+# surfaced at import time, not mid-run.
+_invalid_views = {
+    cid: v for cid, v in PAIR_VIEWS.items() if v not in ALLOWED_PAIR_VIEWS
+}
+assert not _invalid_views, (
+    f"PAIR_VIEWS contains unsupported view combinations: {_invalid_views}. "
+    f"Allowed: {sorted(sorted(v) for v in ALLOWED_PAIR_VIEWS)}. "
+    "To add a new combination, add it to _PAIR_SUBJECTS first."
+)
+assert _PAIR_DEFAULT_VIEW in ALLOWED_PAIR_VIEWS
+
 # For judge instructions. Changing any of these changes every call's fingerprint,
 # so every pair and set is judged again.
 CONTEXT_HEADER = "PASSAGE (the text the questions are about):"
-PAIR_SUBJECT = (
-    "a reading comprehension question and its answer key, "
-    "written about the passage above"
-)
-SET_SUBJECT = (
+# Pair subject used in the flag-off (full) path. When JUDGE_SEES is on each
+# sub-plan picks the view-specific subject from _PAIR_SUBJECTS instead.
+PAIR_SUBJECT = _PAIR_SUBJECTS[_PAIR_DEFAULT_VIEW]
+# Set subject depends on the flag: narrow view drops answers, full view keeps
+# them. Set criteria all share one view (there is no per-set dispatch).
+SET_SUBJECT_WITH_ANSWERS = (
     "a whole set of reading comprehension questions and their answer keys, "
     "written about the passage above"
 )
+SET_SUBJECT_WITHOUT_ANSWERS = (
+    "a set of reading comprehension questions written about the passage above"
+)
+SET_SUBJECT = (
+    SET_SUBJECT_WITHOUT_ANSWERS if JUDGE_SEES_ENABLED else SET_SUBJECT_WITH_ANSWERS
+)
+
+
+def _subject_for_pair_view(view: frozenset[str]) -> str:
+    """Subject sentence matching the view this call renders.
+
+    Raises ``JudgingError`` for any view outside ``ALLOWED_PAIR_VIEWS`` — add
+    the combination to ``_PAIR_SUBJECTS`` first.
+    """
+    try:
+        return _PAIR_SUBJECTS[view]
+    except KeyError as exc:
+        raise JudgingError(
+            f"No subject sentence defined for pair view {sorted(view)}. "
+            f"Allowed views: {sorted(sorted(v) for v in ALLOWED_PAIR_VIEWS)}. "
+            "To add a new combination, update PAIR_VIEWS and _PAIR_SUBJECTS."
+        ) from exc
 
 
 class JudgeKind(StrEnum):
@@ -79,6 +180,119 @@ def _set_text(pairs: list[dict[str, Any]]) -> str:
         f"Answer: {_answer_text(pair)}"
         for pair in pairs
     )
+
+
+def _set_text_questions_only(pairs: list[dict[str, Any]]) -> str:
+    """The question set alone: one numbered question per line, no answers.
+
+    Used when ``RCQG_JUDGE_SEES`` is on, since every v0.3.2 set criterion's
+    view is "Text + question set" (no answers at the set level).
+    """
+    return "\n".join(
+        f"Question {pair['pair_index']}: {pair['question']}" for pair in pairs
+    )
+
+
+def _pair_text_for_view(pair: dict[str, Any], view: frozenset[str]) -> str:
+    """One pair rendered through a view spec: question and/or answers only."""
+    parts: list[str] = []
+    if "question" in view:
+        parts.append(f"Question: {pair['question']}")
+    if "answers" in view:
+        parts.append(f"Answer: {_answer_text(pair)}")
+    # Nothing in the view → a benign placeholder; the engine still wraps it.
+    return "\n".join(parts) if parts else "(no item content shown for this criterion)"
+
+
+def _merge_sub_plans(plans: list[JudgePlan], rubric_order: list[str]) -> JudgePlan:
+    """Fold several single-view sub-plans into one JudgePlan in rubric order.
+
+    Each sub-plan was built from a sub-rubric containing one criterion group
+    for one view; their SectionPlans share one section name and differ only in
+    which criteria (and so which call) they carry. The merged plan presents all
+    criteria in ``rubric_order`` with their original per-view calls, so output
+    row ordering and ``assemble_judgment`` behaviour match the flag-off path.
+
+    ``item`` on the merged plan is provenance only (the plan's item isn't read
+    at execution or score time); use the first sub-plan's.
+    """
+    if not plans:
+        raise ValueError("_merge_sub_plans requires at least one sub-plan")
+    first = plans[0]
+    first_section = first.sections[0]
+
+    # Flatten everything the sub-plans produced, then re-sort by rubric_order.
+    by_id_criterion: dict[str, Criterion] = {}
+    by_id_rendered: dict[str, Any] = {}
+    by_id_calls: dict[str, list[Any]] = defaultdict(list)
+    for p in plans:
+        for s in p.sections:
+            for c in s.criteria:
+                by_id_criterion[c.id] = c
+            by_id_rendered.update(s.rendered)
+            for call in s.calls:
+                # Each call carries the criterion_ids tuple it serves. With
+                # ``call_per: question`` on v0.3 rubrics that is a single id.
+                for cid in call.criterion_ids:
+                    by_id_calls[cid].append(call)
+
+    ordered_criteria = [by_id_criterion[cid] for cid in rubric_order]
+    ordered_calls = [call for cid in rubric_order for call in by_id_calls.get(cid, [])]
+    merged_section = SectionPlan(
+        name=first_section.name,
+        weight=first_section.weight,
+        criteria=ordered_criteria,
+        rendered={
+            cid: by_id_rendered[cid] for cid in rubric_order if cid in by_id_rendered
+        },
+        applicable_ids=frozenset(c.id for c in ordered_criteria),
+        gated_out=frozenset(),
+        calls=ordered_calls,
+        requires_justification=first_section.requires_justification,
+    )
+    return JudgePlan(
+        item=first.item,
+        rubric=first.rubric,
+        sections=[merged_section],
+        subject=first.subject,
+    )
+
+
+def _plan_pair_with_views(
+    pair: dict[str, Any],
+    rubric: dict[str, Section],
+    passage: str,
+    placeholders: dict[str, str],
+) -> JudgePlan:
+    """Plan a pair judgment where each criterion gets only its declared view.
+
+    Groups the rubric's criteria by their PAIR_VIEWS entry (criteria sharing a
+    view are judged in one sub-plan), then merges the sub-plans back into a
+    single JudgePlan whose calls each saw only the view they asked for. Each
+    sub-plan's subject matches its view (see ``_subject_for_pair_view``) so
+    the engine's "You are evaluating {subject}" sentence does not claim an
+    answer key or passage that this call omitted.
+    """
+    (section_name, section) = next(iter(rubric.items()))
+    rubric_order = [c.id for c in section.criteria]
+    groups: dict[frozenset[str], list[Criterion]] = defaultdict(list)
+    for crit in section.criteria:
+        view = PAIR_VIEWS.get(crit.id, _PAIR_DEFAULT_VIEW)
+        groups[view].append(crit)
+
+    sub_plans: list[JudgePlan] = []
+    for view, crits in groups.items():
+        sub_section = section.model_copy(update={"criteria": crits})
+        sub_rubric = {section_name: sub_section}
+        item = JudgeItem(
+            text=_pair_text_for_view(pair, view),
+            context=_context_text(passage) if "text" in view else None,
+            placeholders=placeholders,
+        )
+        sub_plans.append(
+            plan_judgment(item, rubric=sub_rubric, subject=_subject_for_pair_view(view))
+        )
+    return _merge_sub_plans(sub_plans, rubric_order=rubric_order)
 
 
 def _item_placeholders(item_id: str, inputs: JudgingInputs) -> dict[str, str]:
@@ -171,26 +385,43 @@ def build_judge_jobs(
         context = _context_text(passage)
         placeholders = _item_placeholders(item_id, inputs)
         for pair in qa_pairs:
-            # per-pair judgment
-            plan = plan_judgment(
-                JudgeItem(
-                    text=_pair_text(pair),
-                    context=context,
+            # per-pair judgment. When RCQG_JUDGE_SEES is on each criterion
+            # receives only its declared view; otherwise every criterion gets
+            # the full text+question+answer bundle as before.
+            if JUDGE_SEES_ENABLED:
+                plan = _plan_pair_with_views(
+                    pair,
+                    rubric=inputs.pair_rubric,
+                    passage=passage,
                     placeholders=placeholders,
-                ),
-                rubric=inputs.pair_rubric,
-                subject=PAIR_SUBJECT,
-            )
+                )
+            else:
+                plan = plan_judgment(
+                    JudgeItem(
+                        text=_pair_text(pair),
+                        context=context,
+                        placeholders=placeholders,
+                    ),
+                    rubric=inputs.pair_rubric,
+                    subject=PAIR_SUBJECT,
+                )
             jobs.append(
                 JudgeJob(
                     JudgeKind.PAIR, model, item_id, pair["pair_index"], [pair], plan
                 )
             )
 
-        # per-set judgment
+        # per-set judgment. When RCQG_JUDGE_SEES is on every set criterion
+        # shares the one view {text, question set}, so the plan has one
+        # uniform JudgeItem with questions-only text; no per-criterion split.
+        set_text = (
+            _set_text_questions_only(qa_pairs)
+            if JUDGE_SEES_ENABLED
+            else _set_text(qa_pairs)
+        )
         set_plan = plan_judgment(
             JudgeItem(
-                text=_set_text(qa_pairs),
+                text=set_text,
                 context=context,
                 placeholders=placeholders,
             ),
