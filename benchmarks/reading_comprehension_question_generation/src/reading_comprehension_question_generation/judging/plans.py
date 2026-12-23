@@ -292,6 +292,12 @@ def _plan_pair_with_views(
     the engine's "You are evaluating {subject}" sentence does not claim an
     answer key or passage that this call omitted.
     """
+    # Only one section is planned below. Refuse rubric with more than one section.
+    if len(rubric) != 1:
+        raise JudgingError(
+            f"{_JUDGE_SEES_ENV_VAR} supports pair rubrics with exactly one "
+            f"section; got {len(rubric)}: {list(rubric)}."
+        )
     (section_name, section) = next(iter(rubric.items()))
     # Section-level calls are keyed by section name, so calls for different
     # views would share one key and overwrite each other's answers.
