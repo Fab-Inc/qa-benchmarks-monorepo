@@ -267,20 +267,19 @@ def _plan_pair_with_views(
     the engine's "You are evaluating {subject}" sentence does not claim an
     answer key or passage that this call omitted.
     """
-    # Only one section is planned below. Refuse rubric with more than one section.
+    # Only one section is planned below. Refuse a rubric with more than one.
     if len(rubric) != 1:
         raise JudgingError(
-            f"{_JUDGE_SEES_ENV_VAR} supports pair rubrics with exactly one "
-            f"section; got {len(rubric)}: {list(rubric)}."
+            "judge_sees supports pair rubrics with exactly one section; "
+            f"got {len(rubric)}: {list(rubric)}."
         )
     (section_name, section) = next(iter(rubric.items()))
     # Section-level calls are keyed by section name, so calls for different
     # views would share one key and overwrite each other's answers.
     if section.call_per != "question":
         raise JudgingError(
-            f"{_JUDGE_SEES_ENV_VAR} requires pair rubric section "
-            f"{section_name!r} to set 'call_per: question'; "
-            f"got {section.call_per!r}."
+            f"judge_sees requires pair rubric section {section_name!r} to set "
+            f"'call_per: question'; got {section.call_per!r}."
         )
     rubric_order = [c.id for c in section.criteria]
     groups: dict[frozenset[str], list[Criterion]] = defaultdict(list)
