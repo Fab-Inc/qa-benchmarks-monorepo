@@ -12,8 +12,8 @@ from typing import Any
 
 from reading_comprehension_question_generation.judging.inputs import JudgingInputs
 from reading_comprehension_question_generation.judging.plans import (
-    PAIR_VIEWS,
     _PAIR_DEFAULT_VIEW,
+    PAIR_VIEWS,
 )
 from reading_comprehension_question_generation.judging.run import JudgingResult
 
