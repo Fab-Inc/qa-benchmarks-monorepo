@@ -25,12 +25,12 @@ from reading_comprehension_question_generation.judging.plans import (
     build_judge_jobs,
 )
 from reading_comprehension_question_generation.judging.run import (
+    JUDGMENTS_DIRNAME,
     CompletedJudgeJob,
     JudgeLLM,
     JudgingResult,
     judge_model_key,
     judge_run,
-    judgments_dirname,
 )
 from reading_comprehension_question_generation.judging.store import (
     STORE_FILENAME,
@@ -39,6 +39,7 @@ from reading_comprehension_question_generation.judging.store import (
 
 __all__ = [
     "JUDGE_SUMMARY_FILENAME",
+    "JUDGMENTS_DIRNAME",
     "PAIR_JUDGMENTS_FILENAME",
     "PAIR_RUBRIC_PATH",
     "SET_JUDGMENTS_FILENAME",
@@ -56,7 +57,6 @@ __all__ = [
     "build_judge_summary",
     "judge_model_key",
     "judge_run",
-    "judgments_dirname",
     "load_judging_inputs",
     "write_judging_outputs",
 ]

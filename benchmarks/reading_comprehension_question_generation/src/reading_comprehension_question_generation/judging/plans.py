@@ -1,6 +1,5 @@
 """Turn a run's pairs into judge plans: one per pair and one per response (set)."""
 
-import os
 from collections import defaultdict
 from dataclasses import dataclass
 from enum import StrEnum
@@ -19,26 +18,11 @@ from reading_comprehension_question_generation.prompts import (
     pair_range,
 )
 
-# EXPERIMENTAL: when RCQG_JUDGE_SEES=1, pair criteria receive only the
-# information the rubric's "Judge Sees" column declares, not the full
-# text+question+answer bundle. Keeps the set rubric unchanged (all set
-# criteria share one view in v0.3.2). Revert is: unset the env var; the
-# flag itself is a few isolated branches so removing the feature is a
-# single-commit revert.
-# Env-only, no CLI flag: experimental knob we do not want to expose as a
-# first-class option until the view mapping settles.
-_JUDGE_SEES_ENV_VAR = "RCQG_JUDGE_SEES"
-_TRUTHY = frozenset({"1", "true", "yes"})
-
-
-def judge_sees_enabled() -> bool:
-    """Whether per-criterion-view mode is active.
-
-    Reads ``RCQG_JUDGE_SEES`` on every call so tests can toggle the flag
-    with ``monkeypatch.setenv`` without reloading the module.
-    """
-    return os.environ.get(_JUDGE_SEES_ENV_VAR, "").lower() in _TRUTHY
-
+# When ``JudgingInputs.judge_sees`` is True, each pair criterion receives only
+# the slice of {passage, question, answers} its PAIR_VIEWS entry declares,
+# instead of the full text+question+answer bundle. Set criteria all share one
+# view in v0.3.2, so the flag just toggles whether answer lines are included
+# in the set-rubric prompt. Opt-in from ``rcqg judge-pairs --judge-sees``.
 
 # Per-criterion views from RCQG_Rubric_v0.3.2_short_for_UI.xlsx "Judge Sees".
 # Token meanings at the PAIR level (what each pair criterion can see about the
@@ -118,15 +102,6 @@ SET_SUBJECT_WITH_ANSWERS = (
 SET_SUBJECT_WITHOUT_ANSWERS = (
     "a set of reading comprehension questions written about the passage above"
 )
-
-
-def set_subject() -> str:
-    """Set-side subject sentence matching the current flag state."""
-    return (
-        SET_SUBJECT_WITHOUT_ANSWERS
-        if judge_sees_enabled()
-        else SET_SUBJECT_WITH_ANSWERS
-    )
 
 
 def _subject_for_pair_view(view: frozenset[str]) -> str:
@@ -417,14 +392,11 @@ def build_judge_jobs(
         # build context for the passage
         context = _context_text(passage)
         placeholders = _item_placeholders(item_id, inputs)
-        # Read the flag once per item so a mid-build env change can't
-        # produce a plan that mixes view and full-view calls.
-        sees = judge_sees_enabled()
         for pair in qa_pairs:
-            # per-pair judgment. When RCQG_JUDGE_SEES is on each criterion
-            # receives only its declared view; otherwise every criterion gets
-            # the full text+question+answer bundle as before.
-            if sees:
+            # per-pair judgment. When judge_sees is on each criterion receives
+            # only its declared view; otherwise every criterion gets the full
+            # text+question+answer bundle.
+            if inputs.judge_sees:
                 plan = _plan_pair_with_views(
                     pair,
                     rubric=inputs.pair_rubric,
@@ -447,10 +419,15 @@ def build_judge_jobs(
                 )
             )
 
-        # per-set judgment. When RCQG_JUDGE_SEES is on every set criterion
-        # shares the one view {text, question set}, so the plan has one
-        # uniform JudgeItem with questions-only text; no per-criterion split.
-        set_text = _set_text_questions_only(qa_pairs) if sees else _set_text(qa_pairs)
+        # per-set judgment. When judge_sees is on every set criterion shares
+        # the one view {text, question set}, so the plan has one uniform
+        # JudgeItem with questions-only text; no per-criterion split.
+        if inputs.judge_sees:
+            set_text = _set_text_questions_only(qa_pairs)
+            set_subject = SET_SUBJECT_WITHOUT_ANSWERS
+        else:
+            set_text = _set_text(qa_pairs)
+            set_subject = SET_SUBJECT_WITH_ANSWERS
         set_plan = plan_judgment(
             JudgeItem(
                 text=set_text,
@@ -458,7 +435,7 @@ def build_judge_jobs(
                 placeholders=placeholders,
             ),
             rubric=inputs.set_rubric,
-            subject=set_subject(),
+            subject=set_subject,
         )
         jobs.append(JudgeJob(JudgeKind.SET, model, item_id, None, qa_pairs, set_plan))
 

@@ -438,7 +438,8 @@ def test_judge_pairs_writes_a_per_model_summary_and_prints_it(
     # The exact dicts below also prove benchmark_score is the only aggregate of
     # a model's benchmark item scores.
     assert list(summary) == [
-        "run_id", "judge_model", "rubrics", "items_file", "passage_missing", "models",
+        "run_id", "judge_model", "view_config", "rubrics", "items_file",
+        "passage_missing", "models",
     ]  # fmt: skip
     assert summary["run_id"] == "jrun"
     # gone-1 is not in the items file, so it was never parsed (no_pair_range),

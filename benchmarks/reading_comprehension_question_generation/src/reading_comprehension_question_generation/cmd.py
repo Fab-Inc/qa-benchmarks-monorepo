@@ -496,6 +496,17 @@ def judge_pairs_cmd(
         min=1,
         help="Number of judgments in flight at once.",
     ),
+    judge_sees: bool = typer.Option(
+        False,
+        "--judge-sees/--no-judge-sees",
+        help=(
+            "Narrow what each pair criterion sees to the slice declared in "
+            "PAIR_VIEWS (passage / question / answers). The judge derives the "
+            "correct answer from the passage instead of using the provided "
+            "answer as ground truth. The active state is recorded in "
+            "judge_summary.json's view_config."
+        ),
+    ),
 ) -> None:
     """Judge a run's extracted pairs with the pair and set rubrics."""
     run_dir = _resolve_run_dir(run_id, output_dir, run_dir)
@@ -507,6 +518,7 @@ def judge_pairs_cmd(
             items_path,
             pair_rubric_path=pair_rubric_path,
             set_rubric_path=set_rubric_path,
+            judge_sees=judge_sees,
         )
         llm = build_judge_llm(
             judge_model,

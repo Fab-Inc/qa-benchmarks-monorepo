@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from reading_comprehension_question_generation.judging import (
     JUDGE_SUMMARY_FILENAME,
+    JUDGMENTS_DIRNAME,
     PAIR_JUDGMENTS_FILENAME,
     SET_JUDGMENTS_FILENAME,
     STORE_FILENAME,
@@ -27,7 +28,6 @@ from reading_comprehension_question_generation.judging import (
     build_judge_summary,
     judge_model_key,
     judge_run,
-    judgments_dirname,
     load_judging_inputs,
     write_judging_outputs,
 )
@@ -77,7 +77,7 @@ def _judge_and_write(run_dir: Path, llm, *, judge_model: str = JUDGE, workers=2)
 
 
 def _output_bytes(run_dir: Path, judge_model: str = JUDGE) -> dict[str, bytes]:
-    out = run_dir / judgments_dirname() / judge_model_key(judge_model)
+    out = run_dir / JUDGMENTS_DIRNAME / judge_model_key(judge_model)
     return {name: (out / name).read_bytes() for name in OUTPUT_FILES}
 
 
@@ -519,22 +519,17 @@ def test_a_repeated_pair_index_within_a_response_is_an_error(judging_run) -> Non
         build_judge_jobs(inputs)
 
 
-# --- RCQG_JUDGE_SEES per-criterion views ----------------------------------------
+# --- --judge-sees per-criterion views -------------------------------------------
 
 
 def test_judge_sees_flag_routes_pair_criteria_to_view_specific_prompts(
-    monkeypatch, judging_run
+    judging_run,
 ) -> None:
-    """With ``RCQG_JUDGE_SEES=1``, each pair criterion's prompt contains only
-    the slice of {passage, question, answers} its PAIR_VIEWS entry declares,
-    and the ``You are evaluating {subject}`` sentence matches that view.
+    """With ``judge_sees=True``, each pair criterion's prompt contains only the
+    slice of {passage, question, answers} its PAIR_VIEWS entry declares, and
+    the ``You are evaluating {subject}`` sentence matches that view.
     """
-    monkeypatch.setenv("RCQG_JUDGE_SEES", "1")
-    assert judging_plans.judge_sees_enabled() is True
-    # The output dir switches with the flag (read at call time, no reload).
-    assert judgments_dirname() == "judgments-sees"
-
-    inputs = load_judging_inputs(judging_run())
+    inputs = load_judging_inputs(judging_run(), judge_sees=True)
     jobs, _ = build_judge_jobs(inputs)
     pair_job = next(j for j in jobs if j.kind is JudgeKind.PAIR)
     pair = pair_job.pairs[0]
@@ -572,22 +567,17 @@ def test_judge_sees_flag_routes_pair_criteria_to_view_specific_prompts(
         )
 
 
-def test_judge_sees_flag_strips_answers_from_set_prompts(
-    monkeypatch, judging_run
-) -> None:
+def test_judge_sees_flag_strips_answers_from_set_prompts(judging_run) -> None:
     """With the flag on, set-rubric calls render questions-only text (no
     ``Answer:`` lines) and the subject sentence omits ``and their answer keys``.
     """
-
-    monkeypatch.setenv("RCQG_JUDGE_SEES", "1")
-
-    inputs = load_judging_inputs(judging_run())
+    inputs = load_judging_inputs(judging_run(), judge_sees=True)
     jobs, _ = build_judge_jobs(inputs)
     set_job = next(j for j in jobs if j.kind is JudgeKind.SET)
 
     for call in set_job.plan.calls:
         assert "\nAnswer:" not in call.prompt, (
-            "set-rubric prompt must not carry answer lines under RCQG_JUDGE_SEES"
+            "set-rubric prompt must not carry answer lines under judge_sees"
         )
         assert judging_plans.SET_SUBJECT_WITHOUT_ANSWERS in call.prompt
         assert judging_plans.SET_SUBJECT_WITH_ANSWERS not in call.prompt
@@ -598,9 +588,39 @@ def test_pair_views_rejects_unsupported_view_combinations() -> None:
     fast via ``_subject_for_pair_view``; this closes the only other edit path
     (updating PAIR_VIEWS without updating ``_PAIR_SUBJECTS``).
     """
-
     with pytest.raises(JudgingError, match="No subject sentence defined"):
         judging_plans._subject_for_pair_view(frozenset({"text", "answers"}))
+
+
+def test_judge_summary_records_view_config(judging_run, fake_judge) -> None:
+    """``view_config`` in the summary says whether judge_sees was on and what
+    each criterion was shown, so a reader can audit the judgments post hoc.
+    Builds the summary directly from inputs/result without writing files, so
+    the narrow and full cases do not share a judgments output directory.
+    """
+    import dataclasses
+
+    run_dir = judging_run()
+
+    # Narrow-view
+    narrow = load_judging_inputs(run_dir, judge_sees=True)
+    narrow_result = judge_run(
+        run_dir, narrow, judge_model=JUDGE, llm=fake_judge(), workers=1
+    )
+    vc = build_judge_summary(narrow_result, narrow)["view_config"]
+    assert vc["judge_sees"] is True
+    assert vc["pair_views"]["I2c_no_text_position_references"] == ["question"]
+    assert vc["pair_views"]["G5_key_incorrect"] == ["answers", "question", "text"]
+    assert vc["set_view"] == ["question", "text"]
+
+    # Full-view against the same inputs (no new fixture dir, no re-mkdir).
+    # replace() flips the frozen dataclass's flag without touching anything else.
+    full_inputs = dataclasses.replace(narrow, judge_sees=False)
+    vc = build_judge_summary(narrow_result, full_inputs)["view_config"]
+    assert vc["judge_sees"] is False
+    full_view = ["answers", "question", "text"]
+    assert all(v == full_view for v in vc["pair_views"].values())
+    assert vc["set_view"] == full_view
 
 
 # --- judging loop, store and outputs ---------------------------------------------
@@ -765,7 +785,7 @@ def test_an_interrupted_run_resumes_without_repeating_completed_calls(
     inputs = load_judging_inputs(run_dir)
     jobs, _ = build_judge_jobs(inputs)
     planned = sum(len(job.plan.calls) for job in jobs)
-    store_path = run_dir / judgments_dirname() / judge_model_key(JUDGE) / STORE_FILENAME
+    store_path = run_dir / JUDGMENTS_DIRNAME / judge_model_key(JUDGE) / STORE_FILENAME
     first_plan_calls = len(jobs[0].plan.calls)
 
     with pytest.raises(fake_judge.Interrupted):
@@ -799,7 +819,7 @@ def test_editing_one_criterion_question_rejudges_only_that_criterion(
     run_dir = judging_run()
     use_rubrics()
     _judge_and_write(run_dir, fake_judge())
-    store_path = run_dir / judgments_dirname() / judge_model_key(JUDGE) / STORE_FILENAME
+    store_path = run_dir / JUDGMENTS_DIRNAME / judge_model_key(JUDGE) / STORE_FILENAME
     before = {
         (e["kind"], e["benchmark_item_id"], e["pair_index"], e["call_key"]): e[
             "call_sha"
@@ -854,7 +874,7 @@ def test_a_failed_call_leaves_na_rows_is_not_saved_and_is_retried_next_run(
         assert rows[failing]["response"] == "N/A"
         # AC-014: absent from call_shas and from the store.
         assert not [key for key in row["call_shas"] if key.endswith(failing)]
-    store = run_dir / judgments_dirname() / judge_model_key(JUDGE) / STORE_FILENAME
+    store = run_dir / JUDGMENTS_DIRNAME / judge_model_key(JUDGE) / STORE_FILENAME
     assert not [e for _, e in read_jsonl(store) if e["call_key"].endswith(failing)]
     counts = summary["models"]["m-a"]
     assert counts["set_judgments_with_failed_sections"] == 2
