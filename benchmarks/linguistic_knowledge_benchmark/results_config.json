@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0",
+  "metrics": [
+    {
+      "metric_slug": "accuracy",
+      "display_name": "Accuracy",
+      "description": "Percentage of items answered correctly, judged by regex or LLM judges.",
+      "unit": "%",
+      "is_higher_better": true,
+      "aggregation_type": "mean",
+      "null_values_included": false,
+      "null_meaning": "The answer got no verdict (empty or unreadable to the judges), or the call failed. Left out.",
+      "value_range": [0, 100],
+      "displayed_decimal_places": 2,
+      "ci_level": null,
+      "ci_method": null
+    }
+  ],
+  "benchmarks": [
+    {
+      "benchmark_slug": "LK-en",
+      "display_name_short": "LK English",
+      "display_name_long": "Linguistic Knowledge Benchmark (English)",
+      "description": "Questions on the linguistic knowledge needed to teach reading, in English: multiple choice and short answers.",
+      "items_version": "v1",
+      "n_items": 137,
+      "subsets": [],
+      "metrics": ["accuracy"]
+    },
+    {
+      "benchmark_slug": "LK-sw",
+      "display_name_short": "LK Kiswahili",
+      "display_name_long": "Linguistic Knowledge Benchmark (Kiswahili)",
+      "description": "Questions on the linguistic knowledge needed to teach reading, in Kiswahili: multiple choice and short answers.",
+      "items_version": "v1",
+      "n_items": 135,
+      "subsets": [],
+      "metrics": ["accuracy"]
+    }
+  ]
+}
