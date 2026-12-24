@@ -1,10 +1,14 @@
 name: Test
 
+# Skip this when every changed file is Markdown or in a docs/ folder (see docs.yml).
+# A change that also touches any other file still runs everything.
 on:
   push:
     branches: [main]
+    paths-ignore: ['**/*.md', '**/docs/**']
   pull_request:
     branches: [main]
+    paths-ignore: ['**/*.md', '**/docs/**']
 
 jobs:
   test:
