@@ -46,7 +46,6 @@ Run:
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 
@@ -97,8 +96,8 @@ DEFAULT_EXPERIMENT_ID = {
 LANGUAGE_LABEL = {"english": "English", "kiswahili": "Kiswahili"}
 
 # Blended $/1M tokens = 0.75*input + 0.25*output (a 3:1 input:output mix). Identical to
-# results_for_website.py's blend and to the CDPK leaderboard's, so a price read off this
-# figure matches the one on the website.
+# the leaderboard's blend, so a price read off this figure matches the one on the
+# website.
 IO_PRICE_RATIO = (0.75, 0.25)
 
 # The accuracy-vs-X scatters: one entry per x variable, so both figures are the same
@@ -736,35 +735,6 @@ def _print_gap_summary(table: pd.DataFrame, stats: dict) -> None:
             )
 
 
-def filter_to_default_models(table: pd.DataFrame, models_json: str) -> pd.DataFrame:
-    """Restrict a gap table to the models the leaderboard pre-selects.
-
-    `models_json` is a benchmark_default_models.json written by
-    results_for_website.py: benchmark_domain -> sorted model ids. This figure is
-    cross-language, so it keeps a model that is a default in EITHER language (the union
-    of LK-en and LK-sw) -- dropping a model that is a default in one panel but not the
-    other would leave that panel's bar missing for no reason a reader could see. On the
-    current lists the distinction is moot: the English set is a subset of the Kiswahili
-    one, so union and intersection give the same models.
-    """
-    with open(models_json, encoding="utf-8") as fh:
-        by_domain = json.load(fh)
-    keep = {m for models in by_domain.values() for m in models}
-    if not keep:
-        raise SystemExit(f"ERROR: {models_json} lists no models")
-    out = table[table["model"].isin(keep)].copy()
-    if out.empty:
-        raise SystemExit(
-            f"ERROR: none of the {len(keep)} models in {models_json} appear in both "
-            "experiments -- is it the right pair of experiment-ids?"
-        )
-    print(
-        f"\nFiltered to {len(out)}/{len(table)} models "
-        f"({os.path.basename(os.path.dirname(models_json))})"
-    )
-    return out.reset_index(drop=True)
-
-
 def _run_gap_figure(
     args: argparse.Namespace, root: str, *, stem_prefix: str, plot
 ) -> None:
@@ -778,9 +748,6 @@ def _run_gap_figure(
     _kv("outdir", args.outdir)
 
     table = build_gap_table(summary_english, summary_kiswahili, args.models_csv)
-    if args.models_json:
-        _kv("models_json", os.path.relpath(args.models_json, root))
-        table = filter_to_default_models(table, args.models_json)
     stats = gap_stats(table)
     _print_gap_summary(table, stats)
 
@@ -831,9 +798,6 @@ def _run_price_size_figure(args: argparse.Namespace, root: str, *, which: str) -
     _kv("outdir", args.outdir)
 
     table = build_price_size_table(summary, args.models_csv, args.providers_csv)
-    if args.models_json:
-        _kv("models_json", os.path.relpath(args.models_json, root))
-        table = filter_to_default_models(table, args.models_json)
 
     os.makedirs(args.outdir, exist_ok=True)
     stem = f"accuracy_vs_{which}_{args.language}_{args.label}"
@@ -925,17 +889,6 @@ def build_parser(root: str) -> argparse.ArgumentParser:
         dest="providers_csv",
         default=str(PROVIDERS_CSV),
         help="maps provider -> marker colour",
-    )
-    common.add_argument(
-        "--models-json",
-        dest="models_json",
-        default=None,
-        help="plot only the models the leaderboard pre-selects, from a "
-        "benchmark_default_models.json written by results_for_website.py (e.g. "
-        "results/web/<timestamp>/benchmark_default_models.json). Each run folder has "
-        "its own and they differ by curation setting, so name the one you mean. "
-        "Remember to change --label too, or the filtered figure overwrites the "
-        "all-models one.",
     )
 
     # The price/size scatters are per-language, so they take --language/--experiment-id

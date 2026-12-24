@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0",
+  "metrics": [
+    {
+      "metric_slug": "adjusted-balanced-accuracy",
+      "display_name": "Adjusted balanced accuracy",
+      "description": "Adjusted balanced accuracy (recall + specificity - 1) of the word-level decodability labels. 0 is chance level.",
+      "unit": "%",
+      "is_higher_better": true,
+      "aggregation_type": null,
+      "null_values_included": false,
+      "null_meaning": "The call failed, or the response could not be parsed. Left out.",
+      "value_range": [-100, 100],
+      "displayed_decimal_places": 2,
+      "ci_level": 0.95,
+      "ci_method": "bootstrap"
+    }
+  ],
+  "benchmarks": [
+    {
+      "benchmark_slug": "DA-en",
+      "display_name_short": "DA English",
+      "display_name_long": "Decodability Assessment Benchmark (English)",
+      "description": "Flagging the words of a text that a learner cannot decode at a given reading level, in English.",
+      "items_version": "v1",
+      "n_items": 991,
+      "subsets": [],
+      "metrics": ["adjusted-balanced-accuracy"]
+    },
+    {
+      "benchmark_slug": "DA-sw",
+      "display_name_short": "DA Kiswahili",
+      "display_name_long": "Decodability Assessment Benchmark (Kiswahili)",
+      "description": "Flagging the words of a text that a learner cannot decode at a given reading level, in Kiswahili.",
+      "items_version": "v1",
+      "n_items": 1000,
+      "subsets": [],
+      "metrics": ["adjusted-balanced-accuracy"]
+    }
+  ]
+}
