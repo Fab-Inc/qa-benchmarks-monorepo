@@ -78,6 +78,86 @@ filters, bootstrap settings, multiple runs and optional hardware comparisons. Fa
 calls and unparseable responses are excluded from scores and counted in the coverage
 report. The inspection sample includes every model's response for each sampled item.
 
+### Generating other analysis results
+
+Other than the main report, there are a number of scripts that generate additional
+analyses. (TODO: consolidate into the main report generation step)
+
+1. Inspect difficult items: find items or item-word pairs that all of the top 10 models
+   get wrong. The script doesn't produce any plots, only tables of items or item-words
+   that too many strong models get wrong that they should be manually reviewed. Set
+   `$TARGET_DIRECTORY/$LANGUAGE/` should contain `results_with_scoring.csv`.
+
+   ```shell
+   uv run --frozen --package phonics-benchmark python \
+     benchmarks/phonics_benchmark/scripts/review_difficult_items.py \
+     --language $LANGUAGE --target $TARGET_DIRECTORY
+   ```
+
+1. A couple of analysis per hardware tier:
+
+   1. Plot predicted vs. actual non-decodabe word ratio in items
+
+      ```shell
+      uv run --frozen --package phonics-benchmark python \
+        benchmarks/phonics_benchmark/scripts/plot_calibration.py \
+        --root outputs/phonics-relabelled-20261110 \
+        --language kiswahili \
+        --metric adjusted_balanced_accuracy
+      ```
+
+   1. Plot error rates by word length. `--error` can be `fp` or `fn`.
+
+      ```shell
+      uv run --frozen --package phonics-benchmark python \
+        benchmarks/phonics_benchmark/scripts/plot_error_rate_by_word_length.py \
+        --root outputs/phonics-relabelled-20261116 \
+        --error $ERROR_TYPE \
+        --language $LANGUAGE \
+        --metric balanced_accuracy
+      ```
+
+   `--language` can be `kiswahili` or `english`. `--metric` is used to select the top
+   models in each hardware tier.
+
+1. Kiswahili only: break down each hardware tier's errors by failure mode, i.e. what
+   kind of word the models get wrong given the item's student profile (untaught
+   graphemes or clusters, syllabic nasals, and so on). Like the plots above, it takes
+   the top models per hardware tier from the run folder, here ranked by adjusted
+   balanced accuracy, so the run folder needs
+   `reports/hardware_tiers/adjusted_balanced_accuracy/hardware_tiers_kiswahili.csv` and
+   `hardware_tiers_top10_models.csv` in the same folder.
+
+   ```shell
+   uv run --frozen --package phonics-benchmark python \
+     benchmarks/phonics_benchmark/scripts/kiswahili_word_analysis.py \
+     --run outputs/phonics-relabelled-20261116
+   ```
+
+   The outputs go to `<run>/reports/kiswahili/error_analysis/` (change this with
+   `--report-dir`):
+
+## Updating labels for existing benchmark items
+
+If you updated your decodability logic and hence need to update the labels for a
+benchmark items dataset, run
+
+```shell
+uv run --frozen --package phonics_benchmark \
+    benchmarks/phonics_benchmark/scripts/update_benchmark_item_labels.py \
+    $EXISTING_ITEMS_PATH \
+    $TARGET_ITEMS_PATH
+```
+
+It will save the re-labelled version of `$EXISTING_ITEMS_PATH` to `$TARGET_ITEMS_PATH`.
+
+It will log a report on
+
+- how many items were re-labeled
+- how many and which words were
+  - dropped (previously non-decodable but now decodable)
+  - added (previously decodable but now non-decodable)
+
 ## Historical consolidation and review
 
 The September consolidation combined existing responses and checked them against

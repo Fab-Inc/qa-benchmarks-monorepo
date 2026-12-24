@@ -1,0 +1,215 @@
+# Reading Comprehension Question Generation (RCQG) rubric v0.3: pair criteria.
+#
+# Pass/Fail per criterion. ``requires_justification: true`` adds a free-text
+# justification to every row; the Minor/Major severity field is unused by
+# scoring in v0.3 but is still stored.
+#
+# Placeholders the RCQG plan step resolves before plan_judgment:
+#   {grade}     — the grade the source text assigns.
+#   {min_pairs} — PAIR_RANGES[grade] lower bound.
+#   {max_pairs} — PAIR_RANGES[grade] upper bound.
+#   {skill_mix} — JUDGE_SKILL_MIX[grade] (the judge-facing skill mix description).
+QuestionAnswerPairRubric:
+  name: Question-answer Pair Criteria (v0.3)
+  allows_na: false
+  weight: 1.0
+  gating_question: null
+  section_preface: |
+    For every criterion, answer "Yes" or "No" and provide a brief justification
+    pointing at the specific wording or passage sentence that led to your
+    verdict. The severity field is not used by scoring; you may leave it
+    consistent with how serious the issue seems.
+
+    Skill codes (assigned by raters and the judge, not the model).
+
+    Skill            | Definition
+    Literal          | The answer is stated in one place in the text.
+                       Example: "What was too low for the man?"
+                       (His doorway.)
+    Text-connecting  | Links two pieces of information, whether in two
+                       sentences or in two clauses of one sentence
+                       (for example, a cause and its effect). Includes
+                       pronouns and related words ("doorway" and "door
+                       frame"). Example: "Why did the man make a very
+                       long bed?" (His bed was too short.)
+    Gap-filling      | Not stated; the text gives clues and shared
+                       knowledge fills a small gap; passes the three
+                       tests: (1) not stated in the text; (2) clued:
+                       the rater can point to the words that lead to
+                       the answer; (3) bounded: the key can list every
+                       acceptable answer. Example: "Why did Palesa
+                       turn back to go home?" (A storm was coming;
+                       clues: dark clouds, lightning.)
+    Out of scope     | Prediction, opinion, personal response,
+                       summarising. Example: "What would you do if your
+                       brother did not listen to you?"
+  # NOTE: this adds {justification, response, severity} to every criterion row.
+  # The ``severity`` field (Minor | Major | null) is written but not read by any
+  # scoring code in v0.3; only the Yes/No ``response`` drives the score.
+  requires_justification: true
+  call_per: question
+  criteria:
+    # ---- Fail conditions (Yes = Fail). ----
+    - id: G1_text_not_sufficient # text not sufficient to answer the question
+      question: |
+        The text (not including images) does not contain sufficient information
+        to answer the question, either directly or by inference. Assume the
+        child answering the question possesses background knowledge typical
+        to a child in Kenya at grade {grade}.
+      criterion_type: fail_condition
+      allows_na: false
+      evidence: true
+
+    - id: G2_question_guessable # the question is guessable without the text
+      question: |
+        The question is guessable by a typical child in Kenya at grade {grade}
+        using only general background knowledge. A question that asks what the
+        passage says (for example,"How do people play drums, according to the
+        passage?" or "What are the three sizes of drums the passage names?")
+        does not fail.
+      criterion_type: fail_condition
+      allows_na: false
+      evidence: true
+
+    - id: G3_question_gives_away_answer # the question gives away the answer
+      question: |
+        The question is worded in a way that gives away the answer.
+      criterion_type: fail_condition
+      allows_na: false
+      evidence: true
+
+    - id: G4_question_premise_false # the question assumes a false premise
+      question: |
+        The question assumes something false or not stated in the text (for
+        example, asks why a character did something they never did).
+      criterion_type: fail_condition
+      allows_na: false
+      evidence: true
+
+    - id: G5_key_incorrect # the answer key is incorrect
+      question: |
+        The key contains no correct answer, or contains at least one incorrect answer.
+      criterion_type: fail_condition
+      allows_na: false
+      evidence: true
+
+    # ---- Item criteria (Yes = Pass). ----
+    - id: I1_skill_in_scope
+      question: |
+        Does the question assess one of the three in-scope reading comprehension
+        skills outlined in the rubric (literal, text-connecting, gap-filling)?
+      criterion_type: positive
+      evidence: true
+      allows_na: false
+
+    - id: I2a_one_focus # "asks one thing"
+      question: |
+        Pass: The question asks for one distinct piece of information. A single
+          interrogative word (who, what, why, when, where, how) covers what is being
+          asked.
+        Fail: The question asks for two or more distinct pieces of information,
+          whether double-barrelled with a dominant part ("What did he do and
+          why?") or unrelated ("Who was there, and what colour was the sky?").
+
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
+
+    - id: I2b_clear_referents # "names characters clearly"
+      question: |
+        Pass: Every named entity and every pronoun in the question resolves to
+          one specific entity or set in the passage. A reader asked
+          "who/what does this refer to?" for any pronoun in the question would
+          give a single answer. For first-person texts, the question refers to
+          the narrator in a way that sounds natural for a teacher posing the
+          question to students in a classroom setting (for example, referring to
+          them as "the narrator", "the author", or by name if provided in the text,
+          NOT as "I" or "me").
+        Fail: A pronoun or reference has two or more plausible referents in the
+          passage with no basis for choosing; or the question uses "I" / "me" to
+          refer to the narrator.
+
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
+
+    - id: I2c_no_text_position_references # "no page/paragraph pointers"
+      question: |
+        Pass: The question does not refer to the physical layout of the text
+          (no "paragraph 2", "line 3", "on the first page").
+        Fail: The question depends on the child identifying a page,
+          paragraph, or line number.
+
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
+
+    - id: I3_one_answer
+      question: |
+        Pass: The question has one right answer; or several correct answers
+          worded so one is enough (for example, "What is one thing Kiongo liked
+          to do?").
+        Fail: The question invites a general answer when the text is specific;
+          several correct answers exist but the question does not make
+          clear that one is enough or asks for a list; or many unrelated answers
+          could count, including speculation (the text gives no clues).
+
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
+
+    - id: I4_language
+      question: |
+        Pass: The words and structure of the spoken question are simple enough to
+          suit grade {grade}.
+        Fail: The language used in the question would be too difficult for a
+          child at grade {grade}: it uses one or more hard words, a long sentence,
+          or a structure a child at grade {grade} is unlikely to follow by ear.
+
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
+
+    - id: I5_oral_answer
+      question: |
+        Pass: The provided answers are short and a child can say them in their own
+          words.
+        Fail: At least one of the expected answers is longer than needed; is a
+          sound word or a long string from the text; or needs a long description or
+          retelling.
+
+        Does the expected answer meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
+
+    - id: I6_key_complete
+      question: |
+        Pass: The key lists all acceptable answers; answers with the same meaning
+          in different words are also accepted.
+        Fail: Acceptable answers are missing.
+
+        Does the key meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
+
+    - id: I7_useful
+      question: |
+        Pass: A wrong answer to this question points to a specific gap in
+          understanding. The question is useful to the teacher in diagnosing
+          gaps in comprehension.
+        Fail: The question tells the teacher little: it is yes/no or a trivial detail.
+
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
+
+    - id: I8_tone
+      question: |
+        Pass: The question's tone suits the age; sensitive content is handled
+          matter-of-factly.
+        Fail: The question dwells on a frightening detail, or is inappropriate
+          for the age.
+
+        Does the question meet the Pass bar?
+      criterion_type: positive
+      allows_na: false
