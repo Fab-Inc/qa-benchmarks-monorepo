@@ -10,7 +10,7 @@ selector are offline and make no model calls.
 ```sh
 uv run --frozen --package phonics-benchmark python \
   benchmarks/phonics_benchmark/scripts/download_benchmark_snapshot.py \
-  --manifest benchmarks/phonics_benchmark/scripts/merged_sources_20260921.json \
+  --manifest benchmarks/phonics_benchmark/scripts/merged_sources_20260921_sw_corrected.json \
   --root outputs/NEW-SNAPSHOT
 ```
 
