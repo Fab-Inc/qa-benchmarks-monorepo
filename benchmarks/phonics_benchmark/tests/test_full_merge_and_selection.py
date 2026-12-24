@@ -104,7 +104,7 @@ def snapshot(tmp_path, changed_input=False, conflicting_calls=False):
             "started_at": "2026-09-21T00:00:00Z",
             "downloads": [],
             "files": [
-                {"path": str(p.relative_to(root)), "sha256": merge.digest(p)}
+                {"path": p.relative_to(root).as_posix(), "sha256": merge.digest(p)}
                 for p in sorted((root / "sources").rglob("*"))
                 if p.is_file()
             ],
@@ -396,7 +396,10 @@ def test_current_manifest_applies_all_three_corrected_kiswahili_overlays(tmp_pat
             "started_at": "2026-09-22T00:00:00Z",
             "downloads": [],
             "files": [
-                {"path": str(path.relative_to(root)), "sha256": merge.digest(path)}
+                {
+                    "path": path.relative_to(root).as_posix(),
+                    "sha256": merge.digest(path),
+                }
                 for path in sorted((root / "sources").rglob("*"))
                 if path.is_file()
             ],

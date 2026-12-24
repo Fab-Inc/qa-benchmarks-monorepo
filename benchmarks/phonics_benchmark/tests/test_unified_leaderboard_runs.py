@@ -169,10 +169,11 @@ def test_run_config_is_a_normal_launch_config(tmp_path):
     source["resolved_config"]["metadata"]["gold_status_counts"] = {"corrected": 1}
     with pytest.raises(ValueError, match="Gold status counts"):
         builder.run_metadata(source, run, {})
-    with pytest.raises(ValueError, match="Local paths"):
-        builder.run_config(
-            "sw-run", "sw", ["model-1"], {"x": "/Users/someone"}, "gs://bucket/p"
-        )
+    for local in ("/Users/someone", r"C:\Users\someone"):
+        with pytest.raises(ValueError, match="Local paths"):
+            builder.run_config(
+                "sw-run", "sw", ["model-1"], {"x": local}, "gs://bucket/p"
+            )
 
 
 def kiswahili_config(tmp_path, output):
