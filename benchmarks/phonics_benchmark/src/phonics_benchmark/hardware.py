@@ -1,4 +1,4 @@
-"""LKB hardware-tier comparisons using saved F1, F2 and balanced accuracy.
+"""Hardware-tier comparisons using saved F1, F2 and balanced accuracy.
 
 Adapted from hardware_tiers.py on qfb-194-implement-lkb-workflow at acfbac1.
 Uses exactly the same access gate, total-parameter RAM budgets, precision band,
