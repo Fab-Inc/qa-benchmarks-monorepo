@@ -389,7 +389,7 @@ def write_analysis_run(
 
 def seal_artifacts(directory: Path, details: dict) -> None:
     files = {
-        str(p.relative_to(directory)): digest(p)
+        p.relative_to(directory).as_posix(): digest(p)
         for p in sorted(directory.rglob("*"))
         if p.is_file() and p.name != "artifact_manifest.json"
     }
@@ -548,7 +548,7 @@ def merge_snapshot(root: Path, manifest_path: Path) -> dict:
                         {
                             "destination": uri,
                             "dataset_uri": dataset_uri,
-                            "file": str(path.relative_to(root)),
+                            "file": path.relative_to(root).as_posix(),
                             "line": line,
                         },
                     )

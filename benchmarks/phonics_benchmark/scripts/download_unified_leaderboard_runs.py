@@ -97,7 +97,7 @@ def analysis_run(
     language = config["resolved_config"]["language"]
     selected = []
     for path in sorted((run / "responses").glob("*.jsonl")):
-        relative = str(path.relative_to(run))
+        relative = path.relative_to(run).as_posix()
         for line, row in enumerate(read_jsonl(path), 1):
             if model_results_filename(row["model"]) != path.name:
                 raise ValueError(f"Response for {row['model']} in {relative}")

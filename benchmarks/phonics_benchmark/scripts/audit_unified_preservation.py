@@ -173,7 +173,7 @@ class Audit:
         self.checked = set()
 
     def label(self, path):
-        return str(path.resolve().relative_to(self.outputs))
+        return path.resolve().relative_to(self.outputs).as_posix()
 
     def relocated(self, recorded):
         # Historical manifests contain absolute paths from the original checkout.
@@ -258,7 +258,7 @@ class Audit:
                 directory = snapshot / "sources/runs" / run
                 config_path = directory / "config.json"
                 self.check_hash(
-                    config_path, files[str(config_path.relative_to(snapshot))]
+                    config_path, files[config_path.relative_to(snapshot).as_posix()]
                 )
                 config = read_json(config_path)["resolved_config"]
                 require(
@@ -268,7 +268,8 @@ class Audit:
                 dataset = snapshot / "sources/datasets" / uri.rsplit("/", 1)[-1]
                 self.check_hash(dataset, config["items_sha256"])
                 require(
-                    files[str(dataset.relative_to(snapshot))] == config["items_sha256"],
+                    files[dataset.relative_to(snapshot).as_posix()]
+                    == config["items_sha256"],
                     f"Dataset not sealed: {dataset}",
                 )
                 for item_id, item in item_index(dataset).items():
@@ -279,7 +280,7 @@ class Audit:
                     )
                     source_items[item_id] = inputs
                 actual_files = {
-                    str(p.relative_to(snapshot))
+                    p.relative_to(snapshot).as_posix()
                     for p in (directory / "responses").glob("*.jsonl")
                 }
                 declared = {

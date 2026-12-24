@@ -80,7 +80,7 @@ def download_snapshot(root: Path, manifest_path: Path) -> None:
         )
     files = [
         {
-            "path": str(path.relative_to(root)),
+            "path": path.relative_to(root).as_posix(),
             "size": path.stat().st_size,
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         }

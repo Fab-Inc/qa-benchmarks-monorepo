@@ -21,7 +21,7 @@ import json
 import shutil
 import tempfile
 from collections import Counter, defaultdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pandas as pd
 from merge_local_benchmark_runs import (
@@ -156,7 +156,12 @@ def local_paths(value) -> list[str]:
         return [path for item in value.values() for path in local_paths(item)]
     if isinstance(value, list):
         return [path for item in value for path in local_paths(item)]
-    return [value] if isinstance(value, str) and Path(value).is_absolute() else []
+    # Check both styles, so a path from another OS is caught on any machine.
+    if isinstance(value, str) and any(
+        style(value).is_absolute() for style in (PurePosixPath, PureWindowsPath)
+    ):
+        return [value]
+    return []
 
 
 def run_metadata(source: dict, run: Path, lineage: dict) -> dict:
@@ -350,7 +355,7 @@ def build(
     downloads = json.loads((snapshot / "download_manifest.json").read_text())
     downloaded = {entry["path"]: entry["sha256"] for entry in downloads["files"]}
     for path in (snapshot / "sources/runs").glob("*/config.json"):
-        if downloaded.get(str(path.relative_to(snapshot))) != digest(path):
+        if downloaded.get(path.relative_to(snapshot).as_posix()) != digest(path):
             raise ValueError(f"Source run config changed after download: {path}")
     spec = json.loads((selection / "selection_spec.json").read_text())
     summary = {
