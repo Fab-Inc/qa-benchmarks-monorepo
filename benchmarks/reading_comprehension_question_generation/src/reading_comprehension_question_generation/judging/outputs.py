@@ -11,6 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from reading_comprehension_question_generation.judging.inputs import JudgingInputs
+from reading_comprehension_question_generation.judging.plans import (
+    _PAIR_DEFAULT_VIEW,
+    PAIR_VIEWS,
+)
 from reading_comprehension_question_generation.judging.run import JudgingResult
 
 PAIR_JUDGMENTS_FILENAME = "pair_judgments.jsonl"
@@ -231,9 +235,31 @@ def build_judge_summary(result: JudgingResult, inputs: JudgingInputs) -> dict[st
     # one run_id, so any row's value stands for the whole run.
     rows = inputs.statuses + inputs.pairs
     models = sorted({str(row["model"]) for row in rows})
+
+    # Record what each criterion saw so a reader of the summary can tell
+    # whether a verdict came from the full-bundle or narrowed-view prompt.
+    full_view = sorted(_PAIR_DEFAULT_VIEW)
+    pair_criteria = [c for s in inputs.pair_rubric.values() for c in s.criteria]
+    set_view = (
+        ["question", "text"] if inputs.judge_sees else ["answers", "question", "text"]
+    )
+    view_config = {
+        "judge_sees": inputs.judge_sees,
+        "pair_views": {
+            c.id: (
+                sorted(PAIR_VIEWS.get(c.id, _PAIR_DEFAULT_VIEW))
+                if inputs.judge_sees
+                else full_view
+            )
+            for c in pair_criteria
+        },
+        "set_view": set_view,
+    }
+
     return {
         "run_id": rows[0]["run_id"] if rows else None,
         "judge_model": result.judge_model,
+        "view_config": view_config,
         "rubrics": inputs.rubrics,
         "items_file": inputs.items_check,
         "passage_missing": sorted(

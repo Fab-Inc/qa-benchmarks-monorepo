@@ -64,6 +64,13 @@ class JudgingInputs:
     # Rubric provenance for the summary, recorded when the rubrics are loaded:
     # {"pair"|"set": {"file": <file name>, "rubric_sha256": <hash>}}.
     rubrics: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Per-criterion view mode. When True, each pair criterion is judged only
+    # against the slice of {passage, question, answers} declared in
+    # ``plans.PAIR_VIEWS`` and set criteria are judged without answers; when
+    # False, every criterion sees the full text+question+answer bundle.
+    # Default off — judging/outputs.py records the active state in the
+    # summary so a reader can see what the judge was shown.
+    judge_sees: bool = False
 
 
 def _read_numbered_rows(
@@ -291,6 +298,7 @@ def load_judging_inputs(
     *,
     pair_rubric_path: Path | None = None,
     set_rubric_path: Path | None = None,
+    judge_sees: bool = False,
 ) -> JudgingInputs:
     """Read and validate everything needed to judge the run in ``run_dir``.
 
@@ -305,6 +313,10 @@ def load_judging_inputs(
     ``{skill_mix}``) are derived at plan time from ``prompts.PAIR_RANGES`` and
     ``prompts.SKILL_MIX`` rather than from a separate grade-targets file, so the
     model-facing prompt and the judge-facing rubric share one source.
+
+    ``judge_sees`` turns on per-criterion views (see ``plans.PAIR_VIEWS``); the
+    chosen state is stored on the returned ``JudgingInputs`` and surfaced in
+    ``judge_summary.json`` so a reader can see what the judge was shown.
 
     Raises ``JudgingError`` on any unreadable input or an items-file hash mismatch.
     """
@@ -335,4 +347,5 @@ def load_judging_inputs(
             "pair": _rubric_provenance(pair_rubric_file),
             "set": _rubric_provenance(set_rubric_file),
         },
+        judge_sees=judge_sees,
     )

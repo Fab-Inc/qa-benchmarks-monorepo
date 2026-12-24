@@ -32,6 +32,7 @@ from reading_comprehension_question_generation.judging import (
     write_judging_outputs,
 )
 from reading_comprehension_question_generation.judging import inputs as judging_inputs
+from reading_comprehension_question_generation.judging import plans as judging_plans
 from reading_comprehension_question_generation.pairs import extract_run
 from reading_comprehension_question_generation.utils import read_jsonl
 from rubric_judge import (
@@ -516,6 +517,110 @@ def test_a_repeated_pair_index_within_a_response_is_an_error(judging_run) -> Non
 
     with pytest.raises(JudgingError, match=r"'m-a', item 'en-1' repeats a pair_index"):
         build_judge_jobs(inputs)
+
+
+# --- --judge-sees per-criterion views -------------------------------------------
+
+
+def test_judge_sees_flag_routes_pair_criteria_to_view_specific_prompts(
+    judging_run,
+) -> None:
+    """With ``judge_sees=True``, each pair criterion's prompt contains only the
+    slice of {passage, question, answers} its PAIR_VIEWS entry declares, and
+    the ``You are evaluating {subject}`` sentence matches that view.
+    """
+    inputs = load_judging_inputs(judging_run(), judge_sees=True)
+    jobs, _ = build_judge_jobs(inputs)
+    pair_job = next(j for j in jobs if j.kind is JudgeKind.PAIR)
+    pair = pair_job.pairs[0]
+    passage = inputs.passages[pair_job.benchmark_item_id]
+
+    # The one pair's question and first answer, enough to grep for presence.
+    q_marker = pair["question"]
+    a_marker = pair["answers"][0]
+    passage_marker = passage[:30]
+
+    # Every applicable pair criterion must appear exactly once in the merged
+    # plan's calls, in rubric order (sanity vs _merge_sub_plans).
+    rubric_ids = [c.id for s in inputs.pair_rubric.values() for c in s.criteria]
+    plan_ids = [c.criterion_ids[0] for c in pair_job.plan.calls]
+    assert plan_ids == rubric_ids
+
+    for call in pair_job.plan.calls:
+        cid = call.criterion_ids[0]
+        view = judging_plans.PAIR_VIEWS.get(cid, judging_plans._PAIR_DEFAULT_VIEW)
+        prompt = call.prompt
+        # Passage, question, answer presence match the view declaration.
+        assert (passage_marker in prompt) is ("text" in view), (
+            f"{cid}: passage presence does not match view {sorted(view)}"
+        )
+        assert (q_marker in prompt) is ("question" in view), (
+            f"{cid}: question presence does not match view {sorted(view)}"
+        )
+        assert (a_marker in prompt) is ("answers" in view), (
+            f"{cid}: answer presence does not match view {sorted(view)}"
+        )
+        # Subject sentence matches view (no false claims about answer keys /
+        # passage when they are absent).
+        assert judging_plans._subject_for_pair_view(view) in prompt, (
+            f"{cid}: view-specific subject missing from prompt"
+        )
+
+
+def test_judge_sees_flag_strips_answers_from_set_prompts(judging_run) -> None:
+    """With the flag on, set-rubric calls render questions-only text (no
+    ``Answer:`` lines) and the subject sentence omits ``and their answer keys``.
+    """
+    inputs = load_judging_inputs(judging_run(), judge_sees=True)
+    jobs, _ = build_judge_jobs(inputs)
+    set_job = next(j for j in jobs if j.kind is JudgeKind.SET)
+
+    for call in set_job.plan.calls:
+        assert "\nAnswer:" not in call.prompt, (
+            "set-rubric prompt must not carry answer lines under judge_sees"
+        )
+        assert judging_plans.SET_SUBJECT_WITHOUT_ANSWERS in call.prompt
+        assert judging_plans.SET_SUBJECT_WITH_ANSWERS not in call.prompt
+
+
+def test_pair_views_rejects_unsupported_view_combinations() -> None:
+    """Adding a PAIR_VIEWS entry that is not in ALLOWED_PAIR_VIEWS must fail
+    fast via ``_subject_for_pair_view``; this closes the only other edit path
+    (updating PAIR_VIEWS without updating ``_PAIR_SUBJECTS``).
+    """
+    with pytest.raises(JudgingError, match="No subject sentence defined"):
+        judging_plans._subject_for_pair_view(frozenset({"text", "answers"}))
+
+
+def test_judge_summary_records_view_config(judging_run, fake_judge) -> None:
+    """``view_config`` in the summary says whether judge_sees was on and what
+    each criterion was shown, so a reader can audit the judgments post hoc.
+    Builds the summary directly from inputs/result without writing files, so
+    the narrow and full cases do not share a judgments output directory.
+    """
+    import dataclasses
+
+    run_dir = judging_run()
+
+    # Narrow-view
+    narrow = load_judging_inputs(run_dir, judge_sees=True)
+    narrow_result = judge_run(
+        run_dir, narrow, judge_model=JUDGE, llm=fake_judge(), workers=1
+    )
+    vc = build_judge_summary(narrow_result, narrow)["view_config"]
+    assert vc["judge_sees"] is True
+    assert vc["pair_views"]["I2c_no_text_position_references"] == ["question"]
+    assert vc["pair_views"]["G5_key_incorrect"] == ["answers", "question", "text"]
+    assert vc["set_view"] == ["question", "text"]
+
+    # Full-view against the same inputs (no new fixture dir, no re-mkdir).
+    # replace() flips the frozen dataclass's flag without touching anything else.
+    full_inputs = dataclasses.replace(narrow, judge_sees=False)
+    vc = build_judge_summary(narrow_result, full_inputs)["view_config"]
+    assert vc["judge_sees"] is False
+    full_view = ["answers", "question", "text"]
+    assert all(v == full_view for v in vc["pair_views"].values())
+    assert vc["set_view"] == full_view
 
 
 # --- judging loop, store and outputs ---------------------------------------------
