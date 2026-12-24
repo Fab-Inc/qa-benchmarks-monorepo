@@ -46,6 +46,8 @@ fabdata-llm = { git = "https://github.com/AI-for-Education/fabdata-llm.git", rev
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
+# Exclude the legacy adapter for the saved September report layout.
+omit = ["*/phonics_benchmark/historical_reports.py"]
 
 [tool.pytest.ini_options]
 addopts = [
