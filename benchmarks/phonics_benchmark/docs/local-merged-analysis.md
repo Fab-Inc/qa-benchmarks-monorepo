@@ -121,6 +121,8 @@ denominator is 991, and the achieved mixture differs slightly from the requested
 mixture. English labels and its mixture remain provisional. The default shortfall policy
 is `error`.
 
+### Configuring a selection (`--selection`)
+
 For a fixed saved selection instead of sampling, use an ID list or a JSONL file:
 
 ```json
