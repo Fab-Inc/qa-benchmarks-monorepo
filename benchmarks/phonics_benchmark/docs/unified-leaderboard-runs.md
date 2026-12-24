@@ -141,8 +141,8 @@ History of the published runs:
 
 The report scripts read one root with `english/` and `kiswahili/` analysis runs, an
 `audit/` directory and an `artifact_manifest.json` over the inputs. The local merge and
-selection steps were used to create that layout. For the published runs, the download script
-creates it:
+selection steps were used to create that layout. For the published runs, the download
+script creates it:
 
 ```sh
 uv run --frozen --package phonics-benchmark python \
