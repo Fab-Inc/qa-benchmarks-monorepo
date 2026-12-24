@@ -13,8 +13,9 @@ benchmarks/linguistic_knowledge_benchmark/cache/
 # Phonics' default output_dir (config.py's "results"): one folder per run_id, holding
 # responses/, config.json and log.json. The durable copy lives in GCS via results_dest.
 benchmarks/phonics_benchmark/results/
-# Cluster-wide leaderboard bundles from `fab-leaderboard publish`, one folder per run.
-# Leading slash: the benchmarks' own results/ trees are tracked in part, this one is not.
+# Result files written by the benchmarks' write_results_files.py
+# (results/<folder>/<benchmark>/), uploaded to GCS by upload_results. Leading slash:
+# the benchmarks' own results/ trees are tracked in part, this one is not.
 /results/
 # Synced from fab-open-configs at runtime (see cmd.py's _download_shared_configs),
 # not committed.
